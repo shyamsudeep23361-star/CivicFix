@@ -46,6 +46,10 @@ h1{color:var(--ink);font-size:clamp(26px,3.6vw,36px);letter-spacing:-.02em;margi
 .step:not(:last-child):after{content:"";position:absolute;top:6px;left:58%;width:84%;height:2px;background:var(--line)}
 .step.done:not(:last-child):after{background:var(--pri)}
 .rej{margin-top:16px;display:inline-block;font-size:13px;font-weight:700;padding:6px 12px;border-radius:99px;background:#ba1a1a1a;color:var(--red)}
+.prog-btn{margin-top:14px;padding:7px 14px;font-size:12px;border:1px solid var(--line);background:#faf8f5;color:var(--ink)}
+.prog-box{margin-top:14px;border-top:1px solid var(--line);padding-top:12px}
+.prog-item{border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:10px;background:#faf8f5;font-size:13px}
+.prog-item img{width:100%;max-height:260px;object-fit:contain;border-radius:10px;background:#000;margin-top:8px}
 @media(max-width:560px){.step{font-size:10px}.nav .btn.light{display:none}}
 </style>
 </head>
@@ -120,15 +124,81 @@ function render(list){
       '</div><span class="ref">' + esc(c.reference_id || ("Ref #" + c.id)) + '</span></div>' +
       (c.title ? '<h3 style="color:var(--ink);font-size:17px;margin-bottom:6px">' + esc(c.title) + '</h3>' : '') +
       '<p class="desc">' + esc(c.description || "No description") + '</p>' +
-      '<p class="when">Reported ' + esc(when) + '</p>' +
+      '<p class="when">Reported ' + esc(when) + (c.assigned_worker_id ? ' · Assigned to field crew' : '') + '</p>' +
       trackHtml(c.status) +
+      '<button class="btn prog-btn" type="button" data-prog="' + esc(c.id) + '">View Progress &amp; Evidence</button>' +
+      '<div class="prog-box hidden" id="prog-' + esc(c.id) + '"></div>' +
       '</article>';
   }).join("") + '</div>');
 }
 
+async function signResidentEvidence(photoPath){
+  if (!photoPath) return null;
+  try {
+    var cleanPath = photoPath.split("/").map(encodeURIComponent).join("/");
+    var res = await fetch(SUPABASE_URL + "/storage/v1/object/sign/worker-evidence/" + cleanPath, {
+      method: "POST",
+      headers: Object.assign({ "Content-Type": "application/json" }, authHeaders()),
+      body: JSON.stringify({ expiresIn: 300 })
+    });
+    if (!res.ok) return null;
+    var data = await res.json();
+    if (!data || !data.signedURL) return null;
+    return data.signedURL.indexOf("http") === 0 ? data.signedURL : (SUPABASE_URL + "/storage/v1" + data.signedURL);
+  } catch (_) {
+    return null;
+  }
+}
+
+async function toggleProgress(complaintId){
+  var box = $("prog-" + complaintId);
+  if (!box) return;
+  if (!box.classList.contains("hidden")) { box.classList.add("hidden"); return; }
+  box.classList.remove("hidden");
+  box.innerHTML = '<div class="when">Loading progress updates…</div>';
+  try {
+    var res = await fetch(
+      SUPABASE_URL + "/rest/v1/complaint_updates?select=id,complaint_id,status,notes,photo_path,latitude,longitude,accuracy_meters,captured_at,created_at&complaint_id=eq." + encodeURIComponent(complaintId) + "&order=created_at.asc",
+      { headers: authHeaders() }
+    );
+    if (res.status === 401) { sessionStorage.removeItem("cf_token"); return needSignIn("Your session has ended. Please sign in again"); }
+    if (!res.ok) throw new Error("Could not load worker updates (HTTP " + res.status + ").");
+    var updates = await res.json();
+    if (!updates.length) {
+      box.innerHTML = '<div class="when">No worker updates or evidence submitted yet.</div>';
+      return;
+    }
+    var urls = await Promise.all(updates.map(function(u){ return signResidentEvidence(u.photo_path); }));
+    box.innerHTML = updates.map(function(u, idx){
+      var capTime = u.captured_at ? new Date(u.captured_at).toLocaleString("en-IN") : "—";
+      var hasGps = u.latitude != null && u.longitude != null;
+      var gpsHtml = hasGps
+        ? ('<div class="when">📍 ' + esc(Number(u.latitude).toFixed(5)) + ', ' + esc(Number(u.longitude).toFixed(5)) +
+           ' · <a href="https://www.google.com/maps?q=' + encodeURIComponent(u.latitude + "," + u.longitude) + '" target="_blank" rel="noopener noreferrer" style="color:var(--pri);text-decoration:underline">View Map</a></div>')
+        : '';
+      var imgUrl = urls[idx];
+      var imgHtml = imgUrl
+        ? ('<a href="' + esc(imgUrl) + '" target="_blank" rel="noopener noreferrer"><img src="' + esc(imgUrl) + '" alt="Resolution evidence"></a>')
+        : (u.photo_path ? '<div class="when">Evidence photo unavailable.</div>' : '');
+      return '<div class="prog-item">' +
+        '<div><span class="cat">' + esc(u.status) + '</span> <span class="when">' + esc(capTime) + '</span></div>' +
+        '<p style="margin-top:6px;color:var(--ink);white-space:pre-wrap">' + esc(u.notes || "No notes") + '</p>' +
+        gpsHtml + imgHtml +
+      '</div>';
+    }).join("");
+  } catch (err) {
+    box.innerHTML = '<div class="when" style="color:var(--red)">' + esc(err.message) + '</div>';
+  }
+}
+
+$("content").addEventListener("click", function(e){
+  var btn = e.target.closest("[data-prog]");
+  if (btn) toggleProgress(btn.getAttribute("data-prog"));
+});
+
 async function load(){
   setContent('<p class="lead">Loading…</p>');
-  var res = await fetch(SUPABASE_URL + "/rest/v1/complaints?select=id,reference_id,created_at,category,location,title,description,status&order=created_at.desc", { headers: authHeaders() });
+  var res = await fetch(SUPABASE_URL + "/rest/v1/complaints?select=id,reference_id,created_at,category,location,title,description,status,assigned_worker_id&order=created_at.desc", { headers: authHeaders() });
   if (res.status === 401) throw new Error("expired");
   if (!res.ok) throw new Error("Could not load your complaints (error " + res.status + ").");
   render(await res.json());
