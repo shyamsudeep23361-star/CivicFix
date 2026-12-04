@@ -106,7 +106,7 @@ td.desc{max-width:320px;font-size:13px;line-height:1.5;white-space:pre-wrap;word
     <div class="panel">
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Complaint ID</th><th>Submission Date</th><th>Category</th><th>Location</th><th>Title &amp; Description</th><th>Status</th><th>Resident</th><th>Email</th><th>Phone</th></tr></thead>
+          <thead><tr><th>Complaint ID</th><th>Submission Date</th><th>Category</th><th>Location</th><th>Title &amp; Description</th><th>Status</th><th>Assigned Worker</th><th>Resident</th><th>Email</th><th>Phone</th></tr></thead>
           <tbody id="rows"></tbody>
         </table>
       </div>
@@ -120,6 +120,8 @@ var SUPABASE_URL = "https://qtqjaylpmbpuokbfjcye.supabase.co";
 var SUPABASE_KEY = "sb_publishable_uc5JLkQwqtbvAh1VDx3Vtw_Hd4NIhg8";
 var $ = function(id){ return document.getElementById(id); };
 var all = [];
+var workers = [];
+var assignmentReady = true;
 
 function esc(s){
   return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){
@@ -188,6 +190,51 @@ function normalizeStatus(s){
   if (s === "In progress") return "In Progress";
   return s;
 }
+function workerSelect(c){
+  if (!assignmentReady) {
+    return "<span class='muted' title='Requires staff.user_id, staff.department & complaints.assigned_worker_id'>DB setup required</span>";
+  }
+  var current = c.assigned_worker_id || "";
+  return "<select class='st wk' data-id='" + esc(c.id) + "' aria-label='Assigned Worker'>" +
+    "<option value=''" + (!current ? " selected" : "") + ">Unassigned</option>" +
+    workers.map(function(w){
+      var label = (w.full_name || "Worker") + (w.department ? " (" + w.department + ")" : "");
+      return "<option value='" + esc(w.user_id) + "'" + (String(w.user_id) === String(current) ? " selected" : "") + ">" + esc(label) + "</option>";
+    }).join("") + "</select>";
+}
+async function assignWorker(id, workerUid, sel){
+  var prev = null;
+  all.forEach(function(c){ if (String(c.id) === String(id)) { prev = c.assigned_worker_id || ""; c.assigned_worker_id = workerUid || null; } });
+  sel.disabled = true;
+  try {
+    var res = await fetch(SUPABASE_URL + "/rest/v1/complaints?id=eq." + encodeURIComponent(id), {
+      method: "PATCH",
+      headers: Object.assign({ "Content-Type": "application/json", "Prefer": "return=minimal" }, authHeaders()),
+      body: JSON.stringify({ assigned_worker_id: workerUid || null })
+    });
+    if (res.status === 401) throw new Error("expired");
+    if (!res.ok) throw new Error("Could not assign worker (error " + res.status + ").");
+    setState("Worker assignment updated.", false);
+    setTimeout(function(){ setState(""); }, 2200);
+  } catch (err) {
+    all.forEach(function(c){ if (String(c.id) === String(id)) c.assigned_worker_id = prev || null; });
+    sel.value = prev || "";
+    if (err.message === "expired") return signOut();
+    setState(err.message, true);
+  } finally {
+    sel.disabled = false;
+  }
+}
+async function loadWorkers(){
+  try {
+    var res = await fetch(SUPABASE_URL + "/rest/v1/staff?select=user_id,full_name,department&role=eq.crew&order=full_name.asc", { headers: authHeaders() });
+    if (!res.ok) { workers = []; assignmentReady = false; return; }
+    workers = await res.json();
+  } catch (_) {
+    workers = [];
+    assignmentReady = false;
+  }
+}
 function statusSelect(c){
   var current = normalizeStatus(c.status);
   return "<select class='st' data-id='" + esc(c.id) + "' aria-label='Status'>" +
@@ -227,7 +274,7 @@ function renderRows(){
   renderStats(list);
   $("count").textContent = list.length + " of " + all.length + " complaints";
   if (!list.length) {
-    $("rows").innerHTML = '<tr><td colspan="9" class="empty">' + (all.length ? "No complaints match your search." : "No complaints yet.") + '</td></tr>';
+    $("rows").innerHTML = '<tr><td colspan="10" class="empty">' + (all.length ? "No complaints match your search." : "No complaints yet.") + '</td></tr>';
     return;
   }
   $("rows").innerHTML = list.map(function(c){
@@ -240,6 +287,7 @@ function renderRows(){
       "<td class='muted'>" + esc(loc) + "</td>" +
       "<td class='desc'>" + (c.title ? "<strong>" + esc(c.title) + "</strong><br>" : "") + esc(c.description || "—") + "</td>" +
       "<td>" + statusSelect(c) + "</td>" +
+      "<td>" + workerSelect(c) + "</td>" +
       "<td>" + esc(c.name) + "</td>" +
       "<td>" + esc(c.email) + "</td>" +
       "<td>" + esc(c.phone) + "</td>" +
@@ -247,9 +295,15 @@ function renderRows(){
   }).join("");
 }
 async function loadComplaints(){
-  $("rows").innerHTML = '<tr><td colspan="9"><div class="skel" style="margin:14px 0"></div><div class="skel" style="margin:14px 0;width:70%"></div></td></tr>';
+  $("rows").innerHTML = '<tr><td colspan="10"><div class="skel" style="margin:14px 0"></div><div class="skel" style="margin:14px 0;width:70%"></div></td></tr>';
   setState("");
-  var res = await fetch(SUPABASE_URL + "/rest/v1/complaints?select=id,reference_id,created_at,name,email,phone,category,title,description,status,block,floor,location,department,resident_type&order=created_at.desc&limit=500", { headers: authHeaders() });
+  assignmentReady = true;
+  await loadWorkers();
+  var res = await fetch(SUPABASE_URL + "/rest/v1/complaints?select=id,reference_id,created_at,name,email,phone,category,title,description,status,block,floor,location,department,resident_type,assigned_worker_id&order=created_at.desc&limit=500", { headers: authHeaders() });
+  if (res.status === 400) {
+    assignmentReady = false;
+    res = await fetch(SUPABASE_URL + "/rest/v1/complaints?select=id,reference_id,created_at,name,email,phone,category,title,description,status,block,floor,location,department,resident_type&order=created_at.desc&limit=500", { headers: authHeaders() });
+  }
   if (res.status === 401) throw new Error("expired");
   if (!res.ok) throw new Error("Could not load complaints (error " + res.status + ").");
   all = await res.json();
@@ -281,7 +335,11 @@ $("refresh").addEventListener("click", async function(){
 });
 $("search").addEventListener("input", renderRows);
 $("rows").addEventListener("change", function(e){
-  if (e.target.classList.contains("st")) updateStatus(e.target.getAttribute("data-id"), e.target.value, e.target);
+  if (e.target.classList.contains("wk")) {
+    assignWorker(e.target.getAttribute("data-id"), e.target.value, e.target);
+  } else if (e.target.classList.contains("st")) {
+    updateStatus(e.target.getAttribute("data-id"), e.target.value, e.target);
+  }
 });
 
 /* ---------- start ---------- */
