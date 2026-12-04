@@ -761,26 +761,38 @@ $("rm_form").addEventListener("submit", function(e){
   if (description.length < 10) { $("msg").style.color = "#ba1a1a"; $("msg").textContent = "Please describe the complaint (at least 10 characters)."; return; }
   if (!name || !email || !phone) { $("msg").style.color = "#ba1a1a"; $("msg").textContent = "Please fill in your name, email, and phone."; return; }
   $("sb").disabled = true; $("sb").textContent = "Submitting…"; $("msg").textContent = "";
-  var headers = { "Content-Type": "application/json", "apikey": SUPABASE_KEY, "Prefer": "return=minimal" };
+  var headers = { "Content-Type": "application/json", "apikey": SUPABASE_KEY, "Prefer": "return=representation" };
   if (getToken()) headers["Authorization"] = "Bearer " + getToken();
-  var fullDescription = title + "\n\n" + description;
   fetch(SUPABASE_URL + "/rest/v1/complaints", {
     method: "POST", headers: headers,
     body: JSON.stringify({
       name: name, email: email, phone: phone, category: category,
-      description: fullDescription, location: locationVal
+      title: title, description: description, location: locationVal
     })
   })
-    .then(function(res){ if (!res.ok) throw new Error("Save failed: " + res.status); return res; })
-    .then(function(){
-      $("msg").style.color = "#00433d";
-      $("msg").textContent = "✔ Thank you! Your civic grievance has been submitted and is now under review.";
-      $("rm_form").reset(); $("photoPreview").style.display = "none"; $("sb").disabled = false; $("sb").textContent = "Submit Grievance";
-      setTimeout(function(){ closeModal("rm"); $("msg").textContent = ""; }, 2600);
+    .then(async function(res){
+      if (!res.ok) {
+        var errMsg = "Submission failed (HTTP " + res.status + ").";
+        try {
+          var errData = await res.json();
+          if (errData && errData.message) errMsg = errData.message;
+        } catch (_) {}
+        throw new Error(errMsg);
+      }
+      return res.json();
     })
-    .catch(function(){
+    .then(function(rows){
+      var refId = Array.isArray(rows) && rows[0] && rows[0].reference_id ? rows[0].reference_id : null;
+      $("msg").style.color = "#00433d";
+      $("msg").textContent = refId
+        ? "✔ Thank you! Your civic grievance has been submitted. Reference ID: " + refId
+        : "✔ Thank you! Your civic grievance has been submitted and is now under review.";
+      $("rm_form").reset(); $("photoPreview").style.display = "none"; $("sb").disabled = false; $("sb").textContent = "Submit Grievance";
+      setTimeout(function(){ closeModal("rm"); $("msg").textContent = ""; }, 4500);
+    })
+    .catch(function(err){
       $("msg").style.color = "#ba1a1a";
-      $("msg").textContent = "Something went wrong. Please try again.";
+      $("msg").textContent = (err && err.message) ? err.message : "Something went wrong. Please try again.";
       $("sb").disabled = false; $("sb").textContent = "Submit Grievance";
     });
 });

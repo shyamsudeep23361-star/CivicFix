@@ -117,7 +117,8 @@ function render(list){
     return '<article class="cmp">' +
       '<div class="top"><div><span class="cat">' + esc(c.category || "Not set") + '</span>' +
       (c.location ? '<span class="ref">📍 ' + esc(c.location) + '</span>' : '') +
-      '</div><span class="ref">Ref #' + esc(c.id) + '</span></div>' +
+      '</div><span class="ref">' + esc(c.reference_id || ("Ref #" + c.id)) + '</span></div>' +
+      (c.title ? '<h3 style="color:var(--ink);font-size:17px;margin-bottom:6px">' + esc(c.title) + '</h3>' : '') +
       '<p class="desc">' + esc(c.description || "No description") + '</p>' +
       '<p class="when">Reported ' + esc(when) + '</p>' +
       trackHtml(c.status) +
@@ -127,7 +128,7 @@ function render(list){
 
 async function load(){
   setContent('<p class="lead">Loading…</p>');
-  var res = await fetch(SUPABASE_URL + "/rest/v1/complaints?select=id,created_at,category,location,description,status&order=created_at.desc", { headers: authHeaders() });
+  var res = await fetch(SUPABASE_URL + "/rest/v1/complaints?select=id,reference_id,created_at,category,location,title,description,status&order=created_at.desc", { headers: authHeaders() });
   if (res.status === 401) throw new Error("expired");
   if (!res.ok) throw new Error("Could not load your complaints (error " + res.status + ").");
   render(await res.json());
