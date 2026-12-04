@@ -121,6 +121,16 @@ td.desc{max-width:320px;font-size:13px;line-height:1.5;white-space:pre-wrap;word
   </main>
 </div>
 
+<!-- Resident Complaint Photo Modal -->
+<div class="ev-ov hidden" id="photoModal" role="dialog" aria-modal="true" aria-labelledby="photoTitle">
+  <div class="ev-md">
+    <button class="ev-x" id="photoClose" aria-label="Close">×</button>
+    <h3 id="photoTitle" style="color:var(--ink);margin-bottom:4px">Resident Uploaded Complaint Photo</h3>
+    <p class="muted" id="photoSub" style="font-size:13px;margin-bottom:12px"></p>
+    <div id="photoBody"></div>
+  </div>
+</div>
+
 <!-- Evidence & Progress History Modal -->
 <div class="ev-ov hidden" id="evModal" role="dialog" aria-modal="true" aria-labelledby="evTitle">
   <div class="ev-md">
@@ -304,7 +314,7 @@ function renderRows(){
       "<td class='desc'>" + (c.title ? "<strong>" + esc(c.title) + "</strong><br>" : "") + esc(c.description || "—") + "</td>" +
       "<td>" + statusSelect(c) + "</td>" +
       "<td>" + workerSelect(c) + "</td>" +
-      "<td><button class='btn light' type='button' data-ev='" + esc(c.id) + "' style='padding:6px 12px;font-size:12px'>View</button></td>" +
+      "<td><div style='display:flex;gap:6px;flex-wrap:wrap'><button class='btn light' type='button' data-photo='" + esc(c.id) + "' style='padding:6px 12px;font-size:12px'>Complaint Photo</button><button class='btn light' type='button' data-ev='" + esc(c.id) + "' style='padding:6px 12px;font-size:12px'>View</button></div></td>" +
       "<td>" + esc(c.name) + "</td>" +
       "<td>" + esc(c.email) + "</td>" +
       "<td>" + esc(c.phone) + "</td>" +
@@ -439,10 +449,38 @@ async function openEvidenceModal(complaintId){
     $("evBody").innerHTML = '<div class="state err">' + esc(err.message) + '</div>';
   }
 }
+async function openPhotoModal(complaintId){
+  var c = all.find(function(x){ return String(x.id) === String(complaintId); });
+  if (!c) return;
+  $("photoSub").textContent = (c.reference_id || ("#" + c.id)) + " · " + (c.title || c.category || "Complaint");
+  $("photoBody").innerHTML = "";
+  $("photoModal").classList.remove("hidden");
+  if (!c.resident_photo_path) {
+    $("photoBody").innerHTML = '<div class="empty">No complaint photo was uploaded by the resident.</div>';
+    return;
+  }
+  $("photoBody").innerHTML = '<div class="empty">Loading resident complaint photo…</div>';
+  var url = await signBucketUrl("resident-complaint-photos", c.resident_photo_path);
+  if (!url) {
+    $("photoBody").innerHTML = '<div class="state err">Could not generate signed URL for this complaint photo.</div>';
+    return;
+  }
+  $("photoBody").innerHTML =
+    '<div class="ev-item" style="background:#fff">' +
+      '<div class="ev-meta"><span class="badge">Resident Uploaded Complaint Photo</span></div>' +
+      '<a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' +
+        '<img src="' + esc(url) + '" alt="Resident uploaded complaint photo" style="max-height:460px" onerror="this.parentNode.outerHTML=\'<div class=\\\'state err\\\'>Image file could not be loaded.</div>\'">' +
+      '</a>' +
+    '</div>';
+}
 $("rows").addEventListener("click", function(e){
+  var pBtn = e.target.closest("[data-photo]");
+  if (pBtn) { openPhotoModal(pBtn.getAttribute("data-photo")); return; }
   var btn = e.target.closest("[data-ev]");
   if (btn) openEvidenceModal(btn.getAttribute("data-ev"));
 });
+$("photoClose").addEventListener("click", function(){ $("photoModal").classList.add("hidden"); $("photoBody").innerHTML = ""; });
+$("photoModal").addEventListener("click", function(e){ if (e.target === $("photoModal")) { $("photoModal").classList.add("hidden"); $("photoBody").innerHTML = ""; } });
 $("evClose").addEventListener("click", function(){ $("evModal").classList.add("hidden"); });
 $("evModal").addEventListener("click", function(e){ if (e.target === $("evModal")) $("evModal").classList.add("hidden"); });
 
