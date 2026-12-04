@@ -316,7 +316,7 @@ async function loadComplaints(){
   setState("");
   assignmentReady = true;
   await loadWorkers();
-  var res = await fetch(SUPABASE_URL + "/rest/v1/complaints?select=id,reference_id,created_at,name,email,phone,category,title,description,status,block,floor,location,department,resident_type,assigned_worker_id&order=created_at.desc&limit=500", { headers: authHeaders() });
+  var res = await fetch(SUPABASE_URL + "/rest/v1/complaints?select=id,reference_id,created_at,name,email,phone,category,title,description,status,block,floor,location,department,resident_type,assigned_worker_id,resident_photo_path&order=created_at.desc&limit=500", { headers: authHeaders() });
   if (res.status === 400) {
     assignmentReady = false;
     res = await fetch(SUPABASE_URL + "/rest/v1/complaints?select=id,reference_id,created_at,name,email,phone,category,title,description,status,block,floor,location,department,resident_type&order=created_at.desc&limit=500", { headers: authHeaders() });
@@ -364,11 +364,11 @@ function workerNameById(uid){
   var w = workers.find(function(x){ return String(x.user_id) === String(uid); });
   return w ? (w.full_name || "Assigned Worker") : "Assigned Worker";
 }
-async function signEvidenceUrl(photoPath){
+async function signBucketUrl(bucket, photoPath){
   if (!photoPath) return null;
   try {
     var cleanPath = photoPath.split("/").map(encodeURIComponent).join("/");
-    var res = await fetch(SUPABASE_URL + "/storage/v1/object/sign/worker-evidence/" + cleanPath, {
+    var res = await fetch(SUPABASE_URL + "/storage/v1/object/sign/" + bucket + "/" + cleanPath, {
       method: "POST",
       headers: Object.assign({ "Content-Type": "application/json" }, authHeaders()),
       body: JSON.stringify({ expiresIn: 300 })
@@ -381,13 +381,17 @@ async function signEvidenceUrl(photoPath){
     return null;
   }
 }
+async function signEvidenceUrl(photoPath){
+  return signBucketUrl("worker-evidence", photoPath);
+}
 async function openEvidenceModal(complaintId){
   var c = all.find(function(x){ return String(x.id) === String(complaintId); });
   if (!c) return;
   $("evSub").textContent = (c.reference_id || ("#" + c.id)) + " · " + (c.title || c.category || "Complaint");
-  $("evBody").innerHTML = '<div class="empty">Loading worker updates…</div>';
+  $("evBody").innerHTML = '<div class="empty">Loading photos &amp; worker updates…</div>';
   $("evModal").classList.remove("hidden");
   try {
+    var resPhotoPromise = c.resident_photo_path ? signBucketUrl("resident-complaint-photos", c.resident_photo_path) : Promise.resolve(null);
     var res = await fetch(
       SUPABASE_URL + "/rest/v1/complaint_updates?select=id,complaint_id,worker_id,status,notes,photo_path,latitude,longitude,accuracy_meters,captured_at,created_at&complaint_id=eq." + encodeURIComponent(c.id) + "&order=created_at.asc",
       { headers: authHeaders() }
@@ -395,12 +399,22 @@ async function openEvidenceModal(complaintId){
     if (res.status === 401) return signOut();
     if (!res.ok) throw new Error("Could not load worker updates (HTTP " + res.status + ").");
     var updates = await res.json();
+    var resPhotoUrl = await resPhotoPromise;
+    var resSection = '<div class="ev-item" style="background:#fff">' +
+      '<div class="ev-meta"><span class="badge">Resident Complaint Photo</span></div>' +
+      (resPhotoUrl
+        ? ('<a href="' + esc(resPhotoUrl) + '" target="_blank" rel="noopener noreferrer"><img src="' + esc(resPhotoUrl) + '" alt="Resident complaint photo"></a>')
+        : (c.resident_photo_path
+            ? '<div class="muted">Resident photo unavailable (expired URL or storage policy).</div>'
+            : '<div class="muted">No resident photo attached.</div>')) +
+      '</div>';
+
     if (!updates.length) {
-      $("evBody").innerHTML = '<div class="empty">No worker evidence or progress updates yet.</div>';
+      $("evBody").innerHTML = resSection + '<div class="empty">No worker evidence or progress updates yet.</div>';
       return;
     }
     var signedUrls = await Promise.all(updates.map(function(u){ return signEvidenceUrl(u.photo_path); }));
-    $("evBody").innerHTML = updates.map(function(u, idx){
+    $("evBody").innerHTML = resSection + updates.map(function(u, idx){
       var capTime = u.captured_at ? new Date(u.captured_at).toLocaleString("en-IN") : "—";
       var subTime = u.created_at ? new Date(u.created_at).toLocaleString("en-IN") : "—";
       var hasGps = u.latitude != null && u.longitude != null;

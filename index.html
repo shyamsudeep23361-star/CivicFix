@@ -320,6 +320,25 @@ footer a:hover{opacity:1;transform:translateX(6px)}
 }
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}.reveal,.split .ch{opacity:1;transform:none;filter:none}.pin{height:auto}.pin-sticky{position:relative;height:auto}}
 @keyframes bob{50%{transform:translateY(-7px)}}
+.notif-wrap{position:relative;display:none}
+.notif-btn{position:relative;width:40px;height:40px;border-radius:50%;border:1px solid #00254b26;background:#fff;color:var(--ink);cursor:pointer;display:grid;place-items:center;font-size:17px}
+.notif-badge{position:absolute;top:-4px;right:-4px;min-width:18px;height:18px;padding:0 5px;border-radius:99px;background:#ba1a1a;color:#fff;font:700 11px/18px Inter,sans-serif;text-align:center;display:none}
+.notif-panel{position:fixed;top:74px;right:18px;width:min(380px,calc(100vw - 24px));max-height:72vh;overflow:auto;background:#fff;border-radius:18px;box-shadow:0 24px 60px -18px #00254b66;border:1px solid #00254b1a;z-index:50;padding:14px;display:none}
+.notif-panel.open{display:block}
+.notif-head{display:flex;justify-content:space-between;align-items:center;padding-bottom:10px;border-bottom:1px solid #00254b14;margin-bottom:8px}
+.notif-head h4{margin:0;font-size:15px;color:var(--ink)}
+.notif-mark{border:0;background:transparent;color:var(--pri);font:700 12px Inter,sans-serif;cursor:pointer}
+.notif-item{padding:10px 12px;border-radius:12px;cursor:pointer;margin-top:6px;border:1px solid #00254b12;transition:background .15s}
+.notif-item:hover{background:#f5f2ec}
+.notif-item.unread{background:#0051d50d;border-color:#0051d533}
+.notif-item b{display:block;font-size:13px;color:var(--ink);margin-bottom:2px}
+.notif-item p{margin:0;font-size:12px;color:var(--txt);line-height:1.4}
+.notif-item small{display:block;margin-top:4px;font-size:11px;color:#6c727f}
+.push-bar{position:fixed;bottom:18px;right:18px;width:min(360px,calc(100vw - 24px));background:#fff;border:1px solid #00254b1f;border-radius:16px;padding:16px;box-shadow:0 20px 50px -15px #00254b66;z-index:45;display:none}
+.push-bar.open{display:block}
+.push-bar h4{margin:0 0 6px;font-size:15px;color:var(--ink)}
+.push-bar p{margin:0 0 12px;font-size:13px;color:var(--txt);line-height:1.45}
+.push-actions{display:flex;gap:8px;justify-content:flex-end}
 </style>
 </head>
 <body>
@@ -335,6 +354,13 @@ footer a:hover{opacity:1;transform:translateX(6px)}
   <nav id="dnav"><a href="#how">How it works</a><a href="#issues">Issue types</a><a href="#proof">Before &amp; after</a><a href="#timeline">Timeline</a><a href="#faq">FAQ</a><a href="worker.html">🛠️ Worker Login</a></nav>
   <div class="hr">
     <button class="theme" id="themeBtn" aria-label="Toggle dark mode">🌙</button>
+    <div class="notif-wrap" id="notifWrap">
+      <button class="notif-btn" id="notifBtn" type="button" aria-label="Notifications">🔔<span class="notif-badge" id="notifBadge">0</span></button>
+      <div class="notif-panel" id="notifPanel" role="dialog" aria-label="Notifications">
+        <div class="notif-head"><h4>Notifications</h4><button class="notif-mark" id="notifMarkAll" type="button">Mark all as read</button></div>
+        <div id="notifList"></div>
+      </div>
+    </div>
     <a class="btn" id="myBtn" href="my-complaints.html" style="display:none">My Complaints</a>
     <button class="btn" id="loginBtn" type="button">Sign In</button>
     <button class="btn p" data-open>⚑ Report an Issue</button>
@@ -485,6 +511,15 @@ footer a:hover{opacity:1;transform:translateX(6px)}
 </div></footer>
 
 <button id="top2" aria-label="Back to top">↑</button>
+
+<div class="push-bar" id="pushPrompt" role="dialog" aria-label="Notification permission">
+  <h4>Enable CivicFix Notifications?</h4>
+  <p>Get notified when civic authorities assign a crew or post resolution updates on your complaints.</p>
+  <div class="push-actions">
+    <button class="btn" id="pushNotNow" type="button">Not Now</button>
+    <button class="btn p" id="pushEnable" type="button">Enable Notifications</button>
+  </div>
+</div>
 
 <!-- Photo lightbox -->
 <div class="lb" id="lb" role="dialog" aria-modal="true">
@@ -686,7 +721,222 @@ async function doSignUp(){
     $("am_form").reset();
     if (data.access_token) {
       sessionStorage.setItem("cf_token", data.access_token);
-      refreshLoginButton(); closeModal("am"); setAuthMode("signin");
+      refreshLoginButton();
+
+/* ---------- resident notifications ---------- */
+var notifs = [];
+function escHtml(s){
+  return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){
+    return { "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c];
+  });
+}
+function updateNotifBadge(){
+  var unread = notifs.filter(function(n){ return !n.is_read; }).length;
+  var b = $("notifBadge");
+  b.textContent = unread > 99 ? "99+" : String(unread);
+  b.style.display = unread > 0 ? "block" : "none";
+}
+function renderNotifications(){
+  var box = $("notifList");
+  if (!notifs.length) {
+    box.innerHTML = '<p style="font-size:13px;color:var(--txt);text-align:center;padding:16px 0">No notifications yet.</p>';
+    updateNotifBadge();
+    return;
+  }
+  box.innerHTML = notifs.map(function(n){
+    var when = new Date(n.created_at).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+    var ref = n.complaint_id ? ("Complaint #" + escHtml(n.complaint_id) + " · ") : "";
+    return '<div class="notif-item' + (n.is_read ? '' : ' unread') + '" data-nid="' + escHtml(n.id) + '" data-cid="' + escHtml(n.complaint_id || "") + '">' +
+      '<b>' + escHtml(n.title || "Update") + '</b>' +
+      '<p>' + escHtml(n.message || "") + '</p>' +
+      '<small>' + ref + escHtml(when) + (n.is_read ? ' · Read' : ' · Unread') + '</small>' +
+    '</div>';
+  }).join("");
+  updateNotifBadge();
+}
+async function loadNotifications(showLoading){
+  var tok = getToken();
+  if (!tok) return;
+  if (showLoading) $("notifList").innerHTML = '<p style="font-size:13px;color:var(--txt);text-align:center;padding:14px 0">Loading…</p>';
+  try {
+    var res = await fetch(
+      SUPABASE_URL + "/rest/v1/notifications?select=id,complaint_id,type,title,message,is_read,created_at&order=created_at.desc",
+      { headers: { "apikey": SUPABASE_KEY, "Authorization": "Bearer " + tok } }
+    );
+    if (res.status === 401) {
+      sessionStorage.removeItem("cf_token");
+      refreshLoginButton();
+      $("notifList").innerHTML = '<p style="font-size:13px;color:#ba1a1a;padding:12px 0">Session expired. Please sign in again.</p>';
+      return;
+    }
+    if (!res.ok) throw new Error("Could not load notifications (HTTP " + res.status + ").");
+    notifs = await res.json();
+    renderNotifications();
+  } catch (err) {
+    if (showLoading) $("notifList").innerHTML = '<p style="font-size:13px;color:#ba1a1a;padding:12px 0">' + escHtml(err.message) + '</p>';
+  }
+}
+async function markNotifRead(id){
+  var tok = getToken();
+  if (!tok) return;
+  var res = await fetch(SUPABASE_URL + "/rest/v1/notifications?id=eq." + encodeURIComponent(id), {
+    method: "PATCH",
+    headers: { "apikey": SUPABASE_KEY, "Authorization": "Bearer " + tok, "Content-Type": "application/json", "Prefer": "return=minimal" },
+    body: JSON.stringify({ is_read: true })
+  });
+  if (res.status === 401) { sessionStorage.removeItem("cf_token"); refreshLoginButton(); return; }
+  if (res.ok) {
+    notifs.forEach(function(n){ if (String(n.id) === String(id)) n.is_read = true; });
+    renderNotifications();
+  }
+}
+$("notifBtn").addEventListener("click", function(e){
+  e.stopPropagation();
+  var open = $("notifPanel").classList.toggle("open");
+  if (open) loadNotifications(true);
+});
+$("notifMarkAll").addEventListener("click", async function(){
+  var tok = getToken();
+  if (!tok) return;
+  var res = await fetch(SUPABASE_URL + "/rest/v1/notifications?is_read=eq.false", {
+    method: "PATCH",
+    headers: { "apikey": SUPABASE_KEY, "Authorization": "Bearer " + tok, "Content-Type": "application/json", "Prefer": "return=minimal" },
+    body: JSON.stringify({ is_read: true })
+  });
+  if (res.status === 401) { sessionStorage.removeItem("cf_token"); refreshLoginButton(); return; }
+  if (res.ok) {
+    notifs.forEach(function(n){ n.is_read = true; });
+    renderNotifications();
+  }
+});
+$("notifList").addEventListener("click", async function(e){
+  var item = e.target.closest("[data-nid]");
+  if (!item) return;
+  var nid = item.getAttribute("data-nid");
+  var cid = item.getAttribute("data-cid");
+  await markNotifRead(nid);
+  location.href = cid ? ("my-complaints.html?complaint_id=" + encodeURIComponent(cid)) : "my-complaints.html";
+});
+document.addEventListener("click", function(e){
+  if (!$("notifWrap").contains(e.target)) $("notifPanel").classList.remove("open");
+});
+
+/* ---------- one-time notification permission prompt & Web Push subscription ---------- */
+var VAPID_PUBLIC_KEY = "BKqYeU6D3eL6N4dM3asD0C50w1Xt2x6MmQAFmXSqwJ1-6vs7tv0w0okDe1wgDvOz5wm9FAemNPhgJw3RK_uSZlk";
+var currentResidentUid = null;
+
+function urlBase64ToUint8Array(base64String){
+  var padding = "=".repeat((4 - base64String.length % 4) % 4);
+  var base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  var raw = atob(base64);
+  var out = new Uint8Array(raw.length);
+  for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+function arrayBufferToBase64Url(buf){
+  if (!buf) return "";
+  var bytes = new Uint8Array(buf);
+  var bin = "";
+  for (var i = 0; i < bytes.byteLength; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+async function ensurePushSubscription(uid, tok){
+  if (!uid || !tok || !("serviceWorker" in navigator) || !("PushManager" in window)) {
+    console.info("[CivicFix Push] PushManager or authenticated session unavailable.");
+    return;
+  }
+  if (!VAPID_PUBLIC_KEY || VAPID_PUBLIC_KEY === "REPLACE_WITH_YOUR_VAPID_PUBLIC_KEY") {
+    console.warn("[CivicFix Push] VAPID_PUBLIC_KEY is still a placeholder; skipping pushManager.subscribe().");
+    return;
+  }
+  try {
+    console.info("[CivicFix Push] Registering /sw.js...");
+    await navigator.serviceWorker.register("/sw.js");
+    var reg = await navigator.serviceWorker.ready;
+    var sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      console.info("[CivicFix Push] Creating new PushManager subscription...");
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY)
+      });
+    } else {
+      console.info("[CivicFix Push] Existing PushManager subscription found.");
+    }
+    var p256dh = arrayBufferToBase64Url(sub.getKey("p256dh"));
+    var auth = arrayBufferToBase64Url(sub.getKey("auth"));
+    if (!sub.endpoint || !p256dh || !auth) {
+      console.warn("[CivicFix Push] Subscription missing endpoint or encryption keys.");
+      return;
+    }
+    var upRes = await fetch(SUPABASE_URL + "/rest/v1/push_subscriptions?on_conflict=user_id,endpoint", {
+      method: "POST",
+      headers: {
+        "apikey": SUPABASE_KEY,
+        "Authorization": "Bearer " + tok,
+        "Content-Type": "application/json",
+        "Prefer": "resolution=merge-duplicates,return=minimal"
+      },
+      body: JSON.stringify({
+        user_id: uid,
+        endpoint: sub.endpoint,
+        p256dh: p256dh,
+        auth: auth,
+        expiration_time: sub.expirationTime ? new Date(sub.expirationTime).toISOString() : null
+      })
+    });
+    if (!upRes.ok) {
+      console.error("[CivicFix Push] Supabase push_subscriptions upsert failed (HTTP " + upRes.status + ").");
+    } else {
+      console.info("[CivicFix Push] Push subscription saved to Supabase.");
+    }
+  } catch (err) {
+    console.error("[CivicFix Push] Subscription error:", err && err.name ? err.name : "unknown", err && err.message ? err.message : "");
+  }
+}
+
+async function setupPushPrompt(){
+  var tok = getToken();
+  if (!tok || !("Notification" in window) || pushInitRunning) return;
+  pushInitRunning = true;
+  try {
+    var res = await fetch(SUPABASE_URL + "/auth/v1/user", {
+      headers: { "apikey": SUPABASE_KEY, "Authorization": "Bearer " + tok }
+    });
+    if (!res.ok) return;
+    var user = await res.json();
+    if (!user || !user.id) return;
+    currentResidentUid = user.id;
+    var key = "cf_push_prompt_" + currentResidentUid;
+    if (Notification.permission === "granted") {
+      localStorage.setItem(key, "granted");
+      ensurePushSubscription(currentResidentUid, tok);
+      return;
+    }
+    if (Notification.permission === "denied") {
+      localStorage.setItem(key, "denied");
+      return;
+    }
+    if (!localStorage.getItem(key)) {
+      $("pushPrompt").classList.add("open");
+    }
+  } catch (_) {}
+  finally { pushInitRunning = false; }
+}
+$("pushNotNow").addEventListener("click", function(){
+  if (currentResidentUid) localStorage.setItem("cf_push_prompt_" + currentResidentUid, "dismissed");
+  $("pushPrompt").classList.remove("open");
+});
+$("pushEnable").addEventListener("click", async function(){
+  $("pushPrompt").classList.remove("open");
+  if (!("Notification" in window)) return;
+  var perm = await Notification.requestPermission();
+  if (currentResidentUid) localStorage.setItem("cf_push_prompt_" + currentResidentUid, perm);
+  if (perm === "granted") {
+    ensurePushSubscription(currentResidentUid, getToken());
+  }
+});
+if (getToken()) setupPushPrompt(); closeModal("am"); setAuthMode("signin");
       if (pendingReport) { pendingReport = false; openModal("rm"); }
     } else {
       setAuthMode("signin");
@@ -710,7 +960,223 @@ async function doSignIn(){
     sessionStorage.setItem("cf_token", data.access_token);
     $("am_form").reset();
     $("am_btn").disabled = false; $("am_btn").textContent = "Sign in";
-    refreshLoginButton(); closeModal("am");
+    refreshLoginButton();
+
+/* ---------- resident notifications ---------- */
+var notifs = [];
+function escHtml(s){
+  return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){
+    return { "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c];
+  });
+}
+function updateNotifBadge(){
+  var unread = notifs.filter(function(n){ return !n.is_read; }).length;
+  var b = $("notifBadge");
+  b.textContent = unread > 99 ? "99+" : String(unread);
+  b.style.display = unread > 0 ? "block" : "none";
+}
+function renderNotifications(){
+  var box = $("notifList");
+  if (!notifs.length) {
+    box.innerHTML = '<p style="font-size:13px;color:var(--txt);text-align:center;padding:16px 0">No notifications yet.</p>';
+    updateNotifBadge();
+    return;
+  }
+  box.innerHTML = notifs.map(function(n){
+    var when = new Date(n.created_at).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+    var ref = n.complaint_id ? ("Complaint #" + escHtml(n.complaint_id) + " · ") : "";
+    return '<div class="notif-item' + (n.is_read ? '' : ' unread') + '" data-nid="' + escHtml(n.id) + '" data-cid="' + escHtml(n.complaint_id || "") + '">' +
+      '<b>' + escHtml(n.title || "Update") + '</b>' +
+      '<p>' + escHtml(n.message || "") + '</p>' +
+      '<small>' + ref + escHtml(when) + (n.is_read ? ' · Read' : ' · Unread') + '</small>' +
+    '</div>';
+  }).join("");
+  updateNotifBadge();
+}
+async function loadNotifications(showLoading){
+  var tok = getToken();
+  if (!tok) return;
+  if (showLoading) $("notifList").innerHTML = '<p style="font-size:13px;color:var(--txt);text-align:center;padding:14px 0">Loading…</p>';
+  try {
+    var res = await fetch(
+      SUPABASE_URL + "/rest/v1/notifications?select=id,complaint_id,type,title,message,is_read,created_at&order=created_at.desc",
+      { headers: { "apikey": SUPABASE_KEY, "Authorization": "Bearer " + tok } }
+    );
+    if (res.status === 401) {
+      sessionStorage.removeItem("cf_token");
+      refreshLoginButton();
+      $("notifList").innerHTML = '<p style="font-size:13px;color:#ba1a1a;padding:12px 0">Session expired. Please sign in again.</p>';
+      return;
+    }
+    if (!res.ok) throw new Error("Could not load notifications (HTTP " + res.status + ").");
+    notifs = await res.json();
+    renderNotifications();
+  } catch (err) {
+    if (showLoading) $("notifList").innerHTML = '<p style="font-size:13px;color:#ba1a1a;padding:12px 0">' + escHtml(err.message) + '</p>';
+  }
+}
+async function markNotifRead(id){
+  var tok = getToken();
+  if (!tok) return;
+  var res = await fetch(SUPABASE_URL + "/rest/v1/notifications?id=eq." + encodeURIComponent(id), {
+    method: "PATCH",
+    headers: { "apikey": SUPABASE_KEY, "Authorization": "Bearer " + tok, "Content-Type": "application/json", "Prefer": "return=minimal" },
+    body: JSON.stringify({ is_read: true })
+  });
+  if (res.status === 401) { sessionStorage.removeItem("cf_token"); refreshLoginButton(); return; }
+  if (res.ok) {
+    notifs.forEach(function(n){ if (String(n.id) === String(id)) n.is_read = true; });
+    renderNotifications();
+  }
+}
+$("notifBtn").addEventListener("click", function(e){
+  e.stopPropagation();
+  var open = $("notifPanel").classList.toggle("open");
+  if (open) loadNotifications(true);
+});
+$("notifMarkAll").addEventListener("click", async function(){
+  var tok = getToken();
+  if (!tok) return;
+  var res = await fetch(SUPABASE_URL + "/rest/v1/notifications?is_read=eq.false", {
+    method: "PATCH",
+    headers: { "apikey": SUPABASE_KEY, "Authorization": "Bearer " + tok, "Content-Type": "application/json", "Prefer": "return=minimal" },
+    body: JSON.stringify({ is_read: true })
+  });
+  if (res.status === 401) { sessionStorage.removeItem("cf_token"); refreshLoginButton(); return; }
+  if (res.ok) {
+    notifs.forEach(function(n){ n.is_read = true; });
+    renderNotifications();
+  }
+});
+$("notifList").addEventListener("click", async function(e){
+  var item = e.target.closest("[data-nid]");
+  if (!item) return;
+  var nid = item.getAttribute("data-nid");
+  var cid = item.getAttribute("data-cid");
+  await markNotifRead(nid);
+  location.href = cid ? ("my-complaints.html?complaint_id=" + encodeURIComponent(cid)) : "my-complaints.html";
+});
+document.addEventListener("click", function(e){
+  if (!$("notifWrap").contains(e.target)) $("notifPanel").classList.remove("open");
+});
+
+/* ---------- one-time notification permission prompt & Web Push subscription ---------- */
+var VAPID_PUBLIC_KEY = "REPLACE_WITH_YOUR_VAPID_PUBLIC_KEY";
+var currentResidentUid = null;
+var pushInitRunning = false;
+
+function urlBase64ToUint8Array(base64String){
+  var padding = "=".repeat((4 - base64String.length % 4) % 4);
+  var base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  var raw = atob(base64);
+  var out = new Uint8Array(raw.length);
+  for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+function arrayBufferToBase64Url(buf){
+  if (!buf) return "";
+  var bytes = new Uint8Array(buf);
+  var bin = "";
+  for (var i = 0; i < bytes.byteLength; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+async function ensurePushSubscription(uid, tok){
+  if (!uid || !tok || !("serviceWorker" in navigator) || !("PushManager" in window)) {
+    console.info("[CivicFix Push] PushManager or authenticated session unavailable.");
+    return;
+  }
+  if (!VAPID_PUBLIC_KEY || VAPID_PUBLIC_KEY === "REPLACE_WITH_YOUR_VAPID_PUBLIC_KEY") {
+    console.warn("[CivicFix Push] VAPID_PUBLIC_KEY is still a placeholder; skipping pushManager.subscribe().");
+    return;
+  }
+  try {
+    console.info("[CivicFix Push] Registering /sw.js...");
+    await navigator.serviceWorker.register("/sw.js");
+    var reg = await navigator.serviceWorker.ready;
+    var sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      console.info("[CivicFix Push] Creating new PushManager subscription...");
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY)
+      });
+    } else {
+      console.info("[CivicFix Push] Existing PushManager subscription found.");
+    }
+    var p256dh = arrayBufferToBase64Url(sub.getKey("p256dh"));
+    var auth = arrayBufferToBase64Url(sub.getKey("auth"));
+    if (!sub.endpoint || !p256dh || !auth) {
+      console.warn("[CivicFix Push] Subscription missing endpoint or encryption keys.");
+      return;
+    }
+    var upRes = await fetch(SUPABASE_URL + "/rest/v1/push_subscriptions?on_conflict=user_id,endpoint", {
+      method: "POST",
+      headers: {
+        "apikey": SUPABASE_KEY,
+        "Authorization": "Bearer " + tok,
+        "Content-Type": "application/json",
+        "Prefer": "resolution=merge-duplicates,return=minimal"
+      },
+      body: JSON.stringify({
+        user_id: uid,
+        endpoint: sub.endpoint,
+        p256dh: p256dh,
+        auth: auth,
+        expiration_time: sub.expirationTime ? new Date(sub.expirationTime).toISOString() : null
+      })
+    });
+    if (!upRes.ok) {
+      console.error("[CivicFix Push] Supabase push_subscriptions upsert failed (HTTP " + upRes.status + ").");
+    } else {
+      console.info("[CivicFix Push] Push subscription saved to Supabase.");
+    }
+  } catch (err) {
+    console.error("[CivicFix Push] Subscription error:", err && err.name ? err.name : "unknown", err && err.message ? err.message : "");
+  }
+}
+
+async function setupPushPrompt(){
+  var tok = getToken();
+  if (!tok || !("Notification" in window) || pushInitRunning) return;
+  pushInitRunning = true;
+  try {
+    var res = await fetch(SUPABASE_URL + "/auth/v1/user", {
+      headers: { "apikey": SUPABASE_KEY, "Authorization": "Bearer " + tok }
+    });
+    if (!res.ok) return;
+    var user = await res.json();
+    if (!user || !user.id) return;
+    currentResidentUid = user.id;
+    var key = "cf_push_prompt_" + currentResidentUid;
+    if (Notification.permission === "granted") {
+      localStorage.setItem(key, "granted");
+      ensurePushSubscription(currentResidentUid, tok);
+      return;
+    }
+    if (Notification.permission === "denied") {
+      localStorage.setItem(key, "denied");
+      return;
+    }
+    if (!localStorage.getItem(key)) {
+      $("pushPrompt").classList.add("open");
+    }
+  } catch (_) {}
+  finally { pushInitRunning = false; }
+}
+$("pushNotNow").addEventListener("click", function(){
+  if (currentResidentUid) localStorage.setItem("cf_push_prompt_" + currentResidentUid, "dismissed");
+  $("pushPrompt").classList.remove("open");
+});
+$("pushEnable").addEventListener("click", async function(){
+  $("pushPrompt").classList.remove("open");
+  if (!("Notification" in window)) return;
+  var perm = await Notification.requestPermission();
+  if (currentResidentUid) localStorage.setItem("cf_push_prompt_" + currentResidentUid, perm);
+  if (perm === "granted") {
+    ensurePushSubscription(currentResidentUid, getToken());
+  }
+});
+if (getToken()) setupPushPrompt(); closeModal("am");
     if (pendingReport) { pendingReport = false; openModal("rm"); }
   } catch (err) { authFail(err.message || "Sign-in failed. Please try again."); }
 }
@@ -720,7 +1186,223 @@ $("am_form").addEventListener("submit", function(e){
   return doSignIn();
 });
 $("loginBtn").addEventListener("click", function(){
-  if (getToken()) { sessionStorage.removeItem("cf_token"); refreshLoginButton(); }
+  if (getToken()) { sessionStorage.removeItem("cf_token"); refreshLoginButton();
+
+/* ---------- resident notifications ---------- */
+var notifs = [];
+function escHtml(s){
+  return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){
+    return { "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c];
+  });
+}
+function updateNotifBadge(){
+  var unread = notifs.filter(function(n){ return !n.is_read; }).length;
+  var b = $("notifBadge");
+  b.textContent = unread > 99 ? "99+" : String(unread);
+  b.style.display = unread > 0 ? "block" : "none";
+}
+function renderNotifications(){
+  var box = $("notifList");
+  if (!notifs.length) {
+    box.innerHTML = '<p style="font-size:13px;color:var(--txt);text-align:center;padding:16px 0">No notifications yet.</p>';
+    updateNotifBadge();
+    return;
+  }
+  box.innerHTML = notifs.map(function(n){
+    var when = new Date(n.created_at).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+    var ref = n.complaint_id ? ("Complaint #" + escHtml(n.complaint_id) + " · ") : "";
+    return '<div class="notif-item' + (n.is_read ? '' : ' unread') + '" data-nid="' + escHtml(n.id) + '" data-cid="' + escHtml(n.complaint_id || "") + '">' +
+      '<b>' + escHtml(n.title || "Update") + '</b>' +
+      '<p>' + escHtml(n.message || "") + '</p>' +
+      '<small>' + ref + escHtml(when) + (n.is_read ? ' · Read' : ' · Unread') + '</small>' +
+    '</div>';
+  }).join("");
+  updateNotifBadge();
+}
+async function loadNotifications(showLoading){
+  var tok = getToken();
+  if (!tok) return;
+  if (showLoading) $("notifList").innerHTML = '<p style="font-size:13px;color:var(--txt);text-align:center;padding:14px 0">Loading…</p>';
+  try {
+    var res = await fetch(
+      SUPABASE_URL + "/rest/v1/notifications?select=id,complaint_id,type,title,message,is_read,created_at&order=created_at.desc",
+      { headers: { "apikey": SUPABASE_KEY, "Authorization": "Bearer " + tok } }
+    );
+    if (res.status === 401) {
+      sessionStorage.removeItem("cf_token");
+      refreshLoginButton();
+      $("notifList").innerHTML = '<p style="font-size:13px;color:#ba1a1a;padding:12px 0">Session expired. Please sign in again.</p>';
+      return;
+    }
+    if (!res.ok) throw new Error("Could not load notifications (HTTP " + res.status + ").");
+    notifs = await res.json();
+    renderNotifications();
+  } catch (err) {
+    if (showLoading) $("notifList").innerHTML = '<p style="font-size:13px;color:#ba1a1a;padding:12px 0">' + escHtml(err.message) + '</p>';
+  }
+}
+async function markNotifRead(id){
+  var tok = getToken();
+  if (!tok) return;
+  var res = await fetch(SUPABASE_URL + "/rest/v1/notifications?id=eq." + encodeURIComponent(id), {
+    method: "PATCH",
+    headers: { "apikey": SUPABASE_KEY, "Authorization": "Bearer " + tok, "Content-Type": "application/json", "Prefer": "return=minimal" },
+    body: JSON.stringify({ is_read: true })
+  });
+  if (res.status === 401) { sessionStorage.removeItem("cf_token"); refreshLoginButton(); return; }
+  if (res.ok) {
+    notifs.forEach(function(n){ if (String(n.id) === String(id)) n.is_read = true; });
+    renderNotifications();
+  }
+}
+$("notifBtn").addEventListener("click", function(e){
+  e.stopPropagation();
+  var open = $("notifPanel").classList.toggle("open");
+  if (open) loadNotifications(true);
+});
+$("notifMarkAll").addEventListener("click", async function(){
+  var tok = getToken();
+  if (!tok) return;
+  var res = await fetch(SUPABASE_URL + "/rest/v1/notifications?is_read=eq.false", {
+    method: "PATCH",
+    headers: { "apikey": SUPABASE_KEY, "Authorization": "Bearer " + tok, "Content-Type": "application/json", "Prefer": "return=minimal" },
+    body: JSON.stringify({ is_read: true })
+  });
+  if (res.status === 401) { sessionStorage.removeItem("cf_token"); refreshLoginButton(); return; }
+  if (res.ok) {
+    notifs.forEach(function(n){ n.is_read = true; });
+    renderNotifications();
+  }
+});
+$("notifList").addEventListener("click", async function(e){
+  var item = e.target.closest("[data-nid]");
+  if (!item) return;
+  var nid = item.getAttribute("data-nid");
+  var cid = item.getAttribute("data-cid");
+  await markNotifRead(nid);
+  location.href = cid ? ("my-complaints.html?complaint_id=" + encodeURIComponent(cid)) : "my-complaints.html";
+});
+document.addEventListener("click", function(e){
+  if (!$("notifWrap").contains(e.target)) $("notifPanel").classList.remove("open");
+});
+
+/* ---------- one-time notification permission prompt & Web Push subscription ---------- */
+var VAPID_PUBLIC_KEY = "REPLACE_WITH_YOUR_VAPID_PUBLIC_KEY";
+var currentResidentUid = null;
+var pushInitRunning = false;
+
+function urlBase64ToUint8Array(base64String){
+  var padding = "=".repeat((4 - base64String.length % 4) % 4);
+  var base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  var raw = atob(base64);
+  var out = new Uint8Array(raw.length);
+  for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+function arrayBufferToBase64Url(buf){
+  if (!buf) return "";
+  var bytes = new Uint8Array(buf);
+  var bin = "";
+  for (var i = 0; i < bytes.byteLength; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+async function ensurePushSubscription(uid, tok){
+  if (!uid || !tok || !("serviceWorker" in navigator) || !("PushManager" in window)) {
+    console.info("[CivicFix Push] PushManager or authenticated session unavailable.");
+    return;
+  }
+  if (!VAPID_PUBLIC_KEY || VAPID_PUBLIC_KEY === "REPLACE_WITH_YOUR_VAPID_PUBLIC_KEY") {
+    console.warn("[CivicFix Push] VAPID_PUBLIC_KEY is still a placeholder; skipping pushManager.subscribe().");
+    return;
+  }
+  try {
+    console.info("[CivicFix Push] Registering /sw.js...");
+    await navigator.serviceWorker.register("/sw.js");
+    var reg = await navigator.serviceWorker.ready;
+    var sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      console.info("[CivicFix Push] Creating new PushManager subscription...");
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY)
+      });
+    } else {
+      console.info("[CivicFix Push] Existing PushManager subscription found.");
+    }
+    var p256dh = arrayBufferToBase64Url(sub.getKey("p256dh"));
+    var auth = arrayBufferToBase64Url(sub.getKey("auth"));
+    if (!sub.endpoint || !p256dh || !auth) {
+      console.warn("[CivicFix Push] Subscription missing endpoint or encryption keys.");
+      return;
+    }
+    var upRes = await fetch(SUPABASE_URL + "/rest/v1/push_subscriptions?on_conflict=user_id,endpoint", {
+      method: "POST",
+      headers: {
+        "apikey": SUPABASE_KEY,
+        "Authorization": "Bearer " + tok,
+        "Content-Type": "application/json",
+        "Prefer": "resolution=merge-duplicates,return=minimal"
+      },
+      body: JSON.stringify({
+        user_id: uid,
+        endpoint: sub.endpoint,
+        p256dh: p256dh,
+        auth: auth,
+        expiration_time: sub.expirationTime ? new Date(sub.expirationTime).toISOString() : null
+      })
+    });
+    if (!upRes.ok) {
+      console.error("[CivicFix Push] Supabase push_subscriptions upsert failed (HTTP " + upRes.status + ").");
+    } else {
+      console.info("[CivicFix Push] Push subscription saved to Supabase.");
+    }
+  } catch (err) {
+    console.error("[CivicFix Push] Subscription error:", err && err.name ? err.name : "unknown", err && err.message ? err.message : "");
+  }
+}
+
+async function setupPushPrompt(){
+  var tok = getToken();
+  if (!tok || !("Notification" in window) || pushInitRunning) return;
+  pushInitRunning = true;
+  try {
+    var res = await fetch(SUPABASE_URL + "/auth/v1/user", {
+      headers: { "apikey": SUPABASE_KEY, "Authorization": "Bearer " + tok }
+    });
+    if (!res.ok) return;
+    var user = await res.json();
+    if (!user || !user.id) return;
+    currentResidentUid = user.id;
+    var key = "cf_push_prompt_" + currentResidentUid;
+    if (Notification.permission === "granted") {
+      localStorage.setItem(key, "granted");
+      ensurePushSubscription(currentResidentUid, tok);
+      return;
+    }
+    if (Notification.permission === "denied") {
+      localStorage.setItem(key, "denied");
+      return;
+    }
+    if (!localStorage.getItem(key)) {
+      $("pushPrompt").classList.add("open");
+    }
+  } catch (_) {}
+  finally { pushInitRunning = false; }
+}
+$("pushNotNow").addEventListener("click", function(){
+  if (currentResidentUid) localStorage.setItem("cf_push_prompt_" + currentResidentUid, "dismissed");
+  $("pushPrompt").classList.remove("open");
+});
+$("pushEnable").addEventListener("click", async function(){
+  $("pushPrompt").classList.remove("open");
+  if (!("Notification" in window)) return;
+  var perm = await Notification.requestPermission();
+  if (currentResidentUid) localStorage.setItem("cf_push_prompt_" + currentResidentUid, perm);
+  if (perm === "granted") {
+    ensurePushSubscription(currentResidentUid, getToken());
+  }
+});
+if (getToken()) setupPushPrompt(); }
   else { pendingReport = false; openAuth(""); }
 });
 document.querySelectorAll("[data-open]").forEach(function(b){
@@ -738,6 +1420,222 @@ document.querySelectorAll("[data-open]").forEach(function(b){
 })();
 refreshLoginButton();
 
+/* ---------- resident notifications ---------- */
+var notifs = [];
+function escHtml(s){
+  return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){
+    return { "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c];
+  });
+}
+function updateNotifBadge(){
+  var unread = notifs.filter(function(n){ return !n.is_read; }).length;
+  var b = $("notifBadge");
+  b.textContent = unread > 99 ? "99+" : String(unread);
+  b.style.display = unread > 0 ? "block" : "none";
+}
+function renderNotifications(){
+  var box = $("notifList");
+  if (!notifs.length) {
+    box.innerHTML = '<p style="font-size:13px;color:var(--txt);text-align:center;padding:16px 0">No notifications yet.</p>';
+    updateNotifBadge();
+    return;
+  }
+  box.innerHTML = notifs.map(function(n){
+    var when = new Date(n.created_at).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+    var ref = n.complaint_id ? ("Complaint #" + escHtml(n.complaint_id) + " · ") : "";
+    return '<div class="notif-item' + (n.is_read ? '' : ' unread') + '" data-nid="' + escHtml(n.id) + '" data-cid="' + escHtml(n.complaint_id || "") + '">' +
+      '<b>' + escHtml(n.title || "Update") + '</b>' +
+      '<p>' + escHtml(n.message || "") + '</p>' +
+      '<small>' + ref + escHtml(when) + (n.is_read ? ' · Read' : ' · Unread') + '</small>' +
+    '</div>';
+  }).join("");
+  updateNotifBadge();
+}
+async function loadNotifications(showLoading){
+  var tok = getToken();
+  if (!tok) return;
+  if (showLoading) $("notifList").innerHTML = '<p style="font-size:13px;color:var(--txt);text-align:center;padding:14px 0">Loading…</p>';
+  try {
+    var res = await fetch(
+      SUPABASE_URL + "/rest/v1/notifications?select=id,complaint_id,type,title,message,is_read,created_at&order=created_at.desc",
+      { headers: { "apikey": SUPABASE_KEY, "Authorization": "Bearer " + tok } }
+    );
+    if (res.status === 401) {
+      sessionStorage.removeItem("cf_token");
+      refreshLoginButton();
+      $("notifList").innerHTML = '<p style="font-size:13px;color:#ba1a1a;padding:12px 0">Session expired. Please sign in again.</p>';
+      return;
+    }
+    if (!res.ok) throw new Error("Could not load notifications (HTTP " + res.status + ").");
+    notifs = await res.json();
+    renderNotifications();
+  } catch (err) {
+    if (showLoading) $("notifList").innerHTML = '<p style="font-size:13px;color:#ba1a1a;padding:12px 0">' + escHtml(err.message) + '</p>';
+  }
+}
+async function markNotifRead(id){
+  var tok = getToken();
+  if (!tok) return;
+  var res = await fetch(SUPABASE_URL + "/rest/v1/notifications?id=eq." + encodeURIComponent(id), {
+    method: "PATCH",
+    headers: { "apikey": SUPABASE_KEY, "Authorization": "Bearer " + tok, "Content-Type": "application/json", "Prefer": "return=minimal" },
+    body: JSON.stringify({ is_read: true })
+  });
+  if (res.status === 401) { sessionStorage.removeItem("cf_token"); refreshLoginButton(); return; }
+  if (res.ok) {
+    notifs.forEach(function(n){ if (String(n.id) === String(id)) n.is_read = true; });
+    renderNotifications();
+  }
+}
+$("notifBtn").addEventListener("click", function(e){
+  e.stopPropagation();
+  var open = $("notifPanel").classList.toggle("open");
+  if (open) loadNotifications(true);
+});
+$("notifMarkAll").addEventListener("click", async function(){
+  var tok = getToken();
+  if (!tok) return;
+  var res = await fetch(SUPABASE_URL + "/rest/v1/notifications?is_read=eq.false", {
+    method: "PATCH",
+    headers: { "apikey": SUPABASE_KEY, "Authorization": "Bearer " + tok, "Content-Type": "application/json", "Prefer": "return=minimal" },
+    body: JSON.stringify({ is_read: true })
+  });
+  if (res.status === 401) { sessionStorage.removeItem("cf_token"); refreshLoginButton(); return; }
+  if (res.ok) {
+    notifs.forEach(function(n){ n.is_read = true; });
+    renderNotifications();
+  }
+});
+$("notifList").addEventListener("click", async function(e){
+  var item = e.target.closest("[data-nid]");
+  if (!item) return;
+  var nid = item.getAttribute("data-nid");
+  var cid = item.getAttribute("data-cid");
+  await markNotifRead(nid);
+  location.href = cid ? ("my-complaints.html?complaint_id=" + encodeURIComponent(cid)) : "my-complaints.html";
+});
+document.addEventListener("click", function(e){
+  if (!$("notifWrap").contains(e.target)) $("notifPanel").classList.remove("open");
+});
+
+/* ---------- one-time notification permission prompt & Web Push subscription ---------- */
+var VAPID_PUBLIC_KEY = "REPLACE_WITH_YOUR_VAPID_PUBLIC_KEY";
+var currentResidentUid = null;
+var pushInitRunning = false;
+
+function urlBase64ToUint8Array(base64String){
+  var padding = "=".repeat((4 - base64String.length % 4) % 4);
+  var base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  var raw = atob(base64);
+  var out = new Uint8Array(raw.length);
+  for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+function arrayBufferToBase64Url(buf){
+  if (!buf) return "";
+  var bytes = new Uint8Array(buf);
+  var bin = "";
+  for (var i = 0; i < bytes.byteLength; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+async function ensurePushSubscription(uid, tok){
+  if (!uid || !tok || !("serviceWorker" in navigator) || !("PushManager" in window)) {
+    console.info("[CivicFix Push] PushManager or authenticated session unavailable.");
+    return;
+  }
+  if (!VAPID_PUBLIC_KEY || VAPID_PUBLIC_KEY === "REPLACE_WITH_YOUR_VAPID_PUBLIC_KEY") {
+    console.warn("[CivicFix Push] VAPID_PUBLIC_KEY is still a placeholder; skipping pushManager.subscribe().");
+    return;
+  }
+  try {
+    console.info("[CivicFix Push] Registering /sw.js...");
+    await navigator.serviceWorker.register("/sw.js");
+    var reg = await navigator.serviceWorker.ready;
+    var sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      console.info("[CivicFix Push] Creating new PushManager subscription...");
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY)
+      });
+    } else {
+      console.info("[CivicFix Push] Existing PushManager subscription found.");
+    }
+    var p256dh = arrayBufferToBase64Url(sub.getKey("p256dh"));
+    var auth = arrayBufferToBase64Url(sub.getKey("auth"));
+    if (!sub.endpoint || !p256dh || !auth) {
+      console.warn("[CivicFix Push] Subscription missing endpoint or encryption keys.");
+      return;
+    }
+    var upRes = await fetch(SUPABASE_URL + "/rest/v1/push_subscriptions?on_conflict=user_id,endpoint", {
+      method: "POST",
+      headers: {
+        "apikey": SUPABASE_KEY,
+        "Authorization": "Bearer " + tok,
+        "Content-Type": "application/json",
+        "Prefer": "resolution=merge-duplicates,return=minimal"
+      },
+      body: JSON.stringify({
+        user_id: uid,
+        endpoint: sub.endpoint,
+        p256dh: p256dh,
+        auth: auth,
+        expiration_time: sub.expirationTime ? new Date(sub.expirationTime).toISOString() : null
+      })
+    });
+    if (!upRes.ok) {
+      console.error("[CivicFix Push] Supabase push_subscriptions upsert failed (HTTP " + upRes.status + ").");
+    } else {
+      console.info("[CivicFix Push] Push subscription saved to Supabase.");
+    }
+  } catch (err) {
+    console.error("[CivicFix Push] Subscription error:", err && err.name ? err.name : "unknown", err && err.message ? err.message : "");
+  }
+}
+
+async function setupPushPrompt(){
+  var tok = getToken();
+  if (!tok || !("Notification" in window) || pushInitRunning) return;
+  pushInitRunning = true;
+  try {
+    var res = await fetch(SUPABASE_URL + "/auth/v1/user", {
+      headers: { "apikey": SUPABASE_KEY, "Authorization": "Bearer " + tok }
+    });
+    if (!res.ok) return;
+    var user = await res.json();
+    if (!user || !user.id) return;
+    currentResidentUid = user.id;
+    var key = "cf_push_prompt_" + currentResidentUid;
+    if (Notification.permission === "granted") {
+      localStorage.setItem(key, "granted");
+      ensurePushSubscription(currentResidentUid, tok);
+      return;
+    }
+    if (Notification.permission === "denied") {
+      localStorage.setItem(key, "denied");
+      return;
+    }
+    if (!localStorage.getItem(key)) {
+      $("pushPrompt").classList.add("open");
+    }
+  } catch (_) {}
+  finally { pushInitRunning = false; }
+}
+$("pushNotNow").addEventListener("click", function(){
+  if (currentResidentUid) localStorage.setItem("cf_push_prompt_" + currentResidentUid, "dismissed");
+  $("pushPrompt").classList.remove("open");
+});
+$("pushEnable").addEventListener("click", async function(){
+  $("pushPrompt").classList.remove("open");
+  if (!("Notification" in window)) return;
+  var perm = await Notification.requestPermission();
+  if (currentResidentUid) localStorage.setItem("cf_push_prompt_" + currentResidentUid, perm);
+  if (perm === "granted") {
+    ensurePushSubscription(currentResidentUid, getToken());
+  }
+});
+if (getToken()) setupPushPrompt();
+
 /* ---------- optional photo preview ---------- */
 $("photo").addEventListener("change", function(){
   var file = this.files && this.files[0];
@@ -748,7 +1646,7 @@ $("photo").addEventListener("change", function(){
 });
 
 /* ---------- report form ---------- */
-$("rm_form").addEventListener("submit", function(e){
+$("rm_form").addEventListener("submit", async function(e){
   e.preventDefault();
   var category = $("category").value;
   var title = $("title").value.trim();
@@ -760,15 +1658,42 @@ $("rm_form").addEventListener("submit", function(e){
   if (locationVal.length < 3) { $("msg").style.color = "#ba1a1a"; $("msg").textContent = "Please enter the complaint location or locality."; return; }
   if (description.length < 10) { $("msg").style.color = "#ba1a1a"; $("msg").textContent = "Please describe the complaint (at least 10 characters)."; return; }
   if (!name || !email || !phone) { $("msg").style.color = "#ba1a1a"; $("msg").textContent = "Please fill in your name, email, and phone."; return; }
+  var photoFile = $("photo").files && $("photo").files[0] ? $("photo").files[0] : null;
+  if (photoFile) {
+    if (!photoFile.type || photoFile.type.indexOf("image/") !== 0) {
+      $("msg").style.color = "#ba1a1a"; $("msg").textContent = "Please select a valid image file."; return;
+    }
+    if (photoFile.size > 5 * 1024 * 1024) {
+      $("msg").style.color = "#ba1a1a"; $("msg").textContent = "Image must be 5 MB or smaller."; return;
+    }
+  }
   $("sb").disabled = true; $("sb").textContent = "Submitting…"; $("msg").textContent = "";
+
   var headers = { "Content-Type": "application/json", "apikey": SUPABASE_KEY, "Prefer": "return=representation" };
-  if (getToken()) headers["Authorization"] = "Bearer " + getToken();
+  var payload = {
+    name: name, email: email, phone: phone, category: category,
+    title: title, description: description, location: locationVal
+  };
+
+  var token = getToken();
+  if (token) {
+    try {
+      var userRes = await fetch(SUPABASE_URL + "/auth/v1/user", {
+        headers: { "apikey": SUPABASE_KEY, "Authorization": "Bearer " + token }
+      });
+      if (userRes.ok) {
+        var userData = await userRes.json();
+        if (userData && userData.id) {
+          payload.user_id = userData.id;
+          headers["Authorization"] = "Bearer " + token;
+        }
+      }
+    } catch (_) {}
+  }
+
   fetch(SUPABASE_URL + "/rest/v1/complaints", {
     method: "POST", headers: headers,
-    body: JSON.stringify({
-      name: name, email: email, phone: phone, category: category,
-      title: title, description: description, location: locationVal
-    })
+    body: JSON.stringify(payload)
   })
     .then(async function(res){
       if (!res.ok) {
@@ -781,8 +1706,59 @@ $("rm_form").addEventListener("submit", function(e){
       }
       return res.json();
     })
-    .then(function(rows){
-      var refId = Array.isArray(rows) && rows[0] && rows[0].reference_id ? rows[0].reference_id : null;
+    .then(async function(rows){
+      var row = Array.isArray(rows) && rows[0] ? rows[0] : null;
+      var refId = row && row.reference_id ? row.reference_id : null;
+      var complaintId = row && row.id ? row.id : null;
+      var refLabel = refId ? ("Reference ID: " + refId) : (complaintId ? ("Ref #" + complaintId) : "");
+
+      if (photoFile) {
+        if (!payload.user_id || !headers["Authorization"] || !complaintId) {
+          $("msg").style.color = "#7a5b12";
+          $("msg").textContent = "✔ Complaint submitted (" + refLabel + "), but the photo was not uploaded because you are not signed in.";
+          $("rm_form").reset(); $("photoPreview").style.display = "none"; $("sb").disabled = false; $("sb").textContent = "Submit Grievance";
+          return;
+        }
+        $("sb").textContent = "Uploading photo…";
+        var ext = (photoFile.name.split(".").pop() || "jpg").toLowerCase().replace(/[^a-z0-9]/g, "") || "jpg";
+        var objectPath = payload.user_id + "/" + complaintId + "/" + Date.now() + "." + ext;
+        var upRes = await fetch(SUPABASE_URL + "/storage/v1/object/resident-complaint-photos/" + objectPath, {
+          method: "POST",
+          headers: {
+            "apikey": SUPABASE_KEY,
+            "Authorization": headers["Authorization"],
+            "Content-Type": photoFile.type || "image/jpeg",
+            "x-upsert": "false"
+          },
+          body: photoFile
+        });
+        if (!upRes.ok) {
+          $("msg").style.color = "#7a5b12";
+          $("msg").textContent = "✔ Complaint submitted (" + refLabel + "), but the photo could not be uploaded (HTTP " + upRes.status + ").";
+          $("sb").disabled = false; $("sb").textContent = "Submit Grievance";
+          return;
+        }
+        var rpcRes = await fetch(SUPABASE_URL + "/rest/v1/rpc/attach_resident_complaint_photo", {
+          method: "POST",
+          headers: {
+            "apikey": SUPABASE_KEY,
+            "Authorization": headers["Authorization"],
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({ p_complaint_id: complaintId, p_photo_path: objectPath })
+        });
+        if (!rpcRes.ok) {
+          await fetch(SUPABASE_URL + "/storage/v1/object/resident-complaint-photos/" + objectPath, {
+            method: "DELETE",
+            headers: { "apikey": SUPABASE_KEY, "Authorization": headers["Authorization"] }
+          }).catch(function(){});
+          $("msg").style.color = "#7a5b12";
+          $("msg").textContent = "✔ Complaint submitted (" + refLabel + "), but attaching the photo failed (HTTP " + rpcRes.status + ").";
+          $("sb").disabled = false; $("sb").textContent = "Submit Grievance";
+          return;
+        }
+      }
+
       $("msg").style.color = "#00433d";
       $("msg").textContent = refId
         ? "✔ Thank you! Your civic grievance has been submitted. Reference ID: " + refId

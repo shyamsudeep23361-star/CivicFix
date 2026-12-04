@@ -50,6 +50,26 @@ h1{color:var(--ink);font-size:clamp(26px,3.6vw,36px);letter-spacing:-.02em;margi
 .prog-box{margin-top:14px;border-top:1px solid var(--line);padding-top:12px}
 .prog-item{border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:10px;background:#faf8f5;font-size:13px}
 .prog-item img{width:100%;max-height:260px;object-fit:contain;border-radius:10px;background:#000;margin-top:8px}
+.cmp.hi{outline:3px solid var(--pri);box-shadow:0 12px 30px -10px #0051d555}
+.notif-wrap{position:relative}
+.notif-btn{position:relative;width:40px;height:40px;border-radius:50%;border:1px solid #ffffff55;background:transparent;color:#fff;cursor:pointer;display:grid;place-items:center;font-size:17px}
+.notif-badge{position:absolute;top:-4px;right:-4px;min-width:18px;height:18px;padding:0 5px;border-radius:99px;background:#ba1a1a;color:#fff;font:700 11px/18px Inter,sans-serif;text-align:center;display:none}
+.notif-panel{position:fixed;top:74px;right:18px;width:min(380px,calc(100vw - 24px));max-height:72vh;overflow:auto;background:#fff;color:var(--txt);border-radius:18px;box-shadow:0 24px 60px -18px #00254b66;border:1px solid var(--line);z-index:50;padding:14px;display:none}
+.notif-panel.open{display:block}
+.notif-head{display:flex;justify-content:space-between;align-items:center;padding-bottom:10px;border-bottom:1px solid var(--line);margin-bottom:8px}
+.notif-head h4{margin:0;font-size:15px;color:var(--ink)}
+.notif-mark{border:0;background:transparent;color:var(--pri);font:700 12px Inter,sans-serif;cursor:pointer}
+.notif-item{padding:10px 12px;border-radius:12px;cursor:pointer;margin-top:6px;border:1px solid var(--line);transition:background .15s}
+.notif-item:hover{background:#f5f2ec}
+.notif-item.unread{background:#0051d50d;border-color:#0051d533}
+.notif-item b{display:block;font-size:13px;color:var(--ink);margin-bottom:2px}
+.notif-item p{margin:0;font-size:12px;color:var(--txt);line-height:1.4}
+.notif-item small{display:block;margin-top:4px;font-size:11px;color:#6c727f}
+.push-bar{position:fixed;bottom:18px;right:18px;width:min(360px,calc(100vw - 24px));background:#fff;border:1px solid var(--line);border-radius:16px;padding:16px;box-shadow:0 20px 50px -15px #00254b66;z-index:45;display:none}
+.push-bar.open{display:block}
+.push-bar h4{margin:0 0 6px;font-size:15px;color:var(--ink)}
+.push-bar p{margin:0 0 12px;font-size:13px;color:var(--txt);line-height:1.45}
+.push-actions{display:flex;gap:8px;justify-content:flex-end}
 @media(max-width:560px){.step{font-size:10px}.nav .btn.light{display:none}}
 </style>
 </head>
@@ -58,6 +78,13 @@ h1{color:var(--ink);font-size:clamp(26px,3.6vw,36px);letter-spacing:-.02em;margi
 <header>
   <a class="brand" href="index.html"><i>🏛</i>CivicFix</a>
   <div class="nav">
+    <div class="notif-wrap" id="notifWrap">
+      <button class="notif-btn" id="notifBtn" type="button" aria-label="Notifications">🔔<span class="notif-badge" id="notifBadge">0</span></button>
+      <div class="notif-panel" id="notifPanel" role="dialog" aria-label="Notifications">
+        <div class="notif-head"><h4>Notifications</h4><button class="notif-mark" id="notifMarkAll" type="button">Mark all as read</button></div>
+        <div id="notifList"></div>
+      </div>
+    </div>
     <a class="btn light" href="index.html">Home</a>
     <button class="btn" id="signout">Sign out</button>
   </div>
@@ -68,6 +95,15 @@ h1{color:var(--ink);font-size:clamp(26px,3.6vw,36px);letter-spacing:-.02em;margi
   <p class="lead">Track the complaints you have reported and see their current status.</p>
   <div id="content"></div>
 </main>
+
+<div class="push-bar" id="pushPrompt" role="dialog" aria-label="Notification permission">
+  <h4>Enable CivicFix Notifications?</h4>
+  <p>Get notified when civic authorities assign a crew or post resolution updates on your complaints.</p>
+  <div class="push-actions">
+    <button class="btn" id="pushNotNow" type="button" style="border:1px solid var(--line)">Not Now</button>
+    <button class="btn p" id="pushEnable" type="button">Enable Notifications</button>
+  </div>
+</div>
 
 <script>
 var SUPABASE_URL = "https://qtqjaylpmbpuokbfjcye.supabase.co";
@@ -118,7 +154,7 @@ function render(list){
   }
   setContent('<div class="list">' + list.map(function(c){
     var when = new Date(c.created_at).toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
-    return '<article class="cmp">' +
+    return '<article class="cmp" id="cmp-' + esc(c.id) + '">' +
       '<div class="top"><div><span class="cat">' + esc(c.category || "Not set") + '</span>' +
       (c.location ? '<span class="ref">📍 ' + esc(c.location) + '</span>' : '') +
       '</div><span class="ref">' + esc(c.reference_id || ("Ref #" + c.id)) + '</span></div>' +
@@ -202,7 +238,112 @@ async function load(){
   if (res.status === 401) throw new Error("expired");
   if (!res.ok) throw new Error("Could not load your complaints (error " + res.status + ").");
   render(await res.json());
+  var targetId = new URLSearchParams(location.search).get("complaint_id");
+  if (targetId) {
+    var el = $("cmp-" + targetId);
+    if (el) {
+      el.classList.add("hi");
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      toggleProgress(targetId);
+    }
+  }
 }
+
+/* ---------- resident notifications ---------- */
+var notifs = [];
+function updateNotifBadge(){
+  var unread = notifs.filter(function(n){ return !n.is_read; }).length;
+  var b = $("notifBadge");
+  b.textContent = unread > 99 ? "99+" : String(unread);
+  b.style.display = unread > 0 ? "block" : "none";
+}
+function renderNotifications(){
+  var box = $("notifList");
+  if (!notifs.length) {
+    box.innerHTML = '<p style="font-size:13px;color:var(--txt);text-align:center;padding:16px 0">No notifications yet.</p>';
+    updateNotifBadge();
+    return;
+  }
+  box.innerHTML = notifs.map(function(n){
+    var when = new Date(n.created_at).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+    var ref = n.complaint_id ? ("Complaint #" + esc(n.complaint_id) + " · ") : "";
+    return '<div class="notif-item' + (n.is_read ? '' : ' unread') + '" data-nid="' + esc(n.id) + '" data-cid="' + esc(n.complaint_id || "") + '">' +
+      '<b>' + esc(n.title || "Update") + '</b>' +
+      '<p>' + esc(n.message || "") + '</p>' +
+      '<small>' + ref + esc(when) + (n.is_read ? ' · Read' : ' · Unread') + '</small>' +
+    '</div>';
+  }).join("");
+  updateNotifBadge();
+}
+async function loadNotifications(showLoading){
+  if (!token()) return;
+  if (showLoading) $("notifList").innerHTML = '<p style="font-size:13px;color:var(--txt);text-align:center;padding:14px 0">Loading…</p>';
+  try {
+    var res = await fetch(
+      SUPABASE_URL + "/rest/v1/notifications?select=id,complaint_id,type,title,message,is_read,created_at&order=created_at.desc",
+      { headers: authHeaders() }
+    );
+    if (res.status === 401) {
+      sessionStorage.removeItem("cf_token");
+      $("notifPanel").classList.remove("open");
+      return needSignIn("Your session has ended. Please sign in again");
+    }
+    if (!res.ok) throw new Error("Could not load notifications (HTTP " + res.status + ").");
+    notifs = await res.json();
+    renderNotifications();
+  } catch (err) {
+    if (showLoading) $("notifList").innerHTML = '<p style="font-size:13px;color:var(--red);padding:12px 0">' + esc(err.message) + '</p>';
+  }
+}
+async function markNotifRead(id){
+  if (!token()) return;
+  var res = await fetch(SUPABASE_URL + "/rest/v1/notifications?id=eq." + encodeURIComponent(id), {
+    method: "PATCH",
+    headers: Object.assign({ "Content-Type": "application/json", "Prefer": "return=minimal" }, authHeaders()),
+    body: JSON.stringify({ is_read: true })
+  });
+  if (res.status === 401) { sessionStorage.removeItem("cf_token"); return needSignIn("Your session has ended. Please sign in again"); }
+  if (res.ok) {
+    notifs.forEach(function(n){ if (String(n.id) === String(id)) n.is_read = true; });
+    renderNotifications();
+  }
+}
+$("notifBtn").addEventListener("click", function(e){
+  e.stopPropagation();
+  var open = $("notifPanel").classList.toggle("open");
+  if (open) loadNotifications(true);
+});
+$("notifMarkAll").addEventListener("click", async function(){
+  if (!token()) return;
+  var res = await fetch(SUPABASE_URL + "/rest/v1/notifications?is_read=eq.false", {
+    method: "PATCH",
+    headers: Object.assign({ "Content-Type": "application/json", "Prefer": "return=minimal" }, authHeaders()),
+    body: JSON.stringify({ is_read: true })
+  });
+  if (res.status === 401) { sessionStorage.removeItem("cf_token"); return needSignIn("Your session has ended. Please sign in again"); }
+  if (res.ok) {
+    notifs.forEach(function(n){ n.is_read = true; });
+    renderNotifications();
+  }
+});
+$("notifList").addEventListener("click", async function(e){
+  var item = e.target.closest("[data-nid]");
+  if (!item) return;
+  var nid = item.getAttribute("data-nid");
+  var cid = item.getAttribute("data-cid");
+  await markNotifRead(nid);
+  $("notifPanel").classList.remove("open");
+  if (cid && $("cmp-" + cid)) {
+    var el = $("cmp-" + cid);
+    el.classList.add("hi");
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    var box = $("prog-" + cid);
+    if (box && box.classList.contains("hidden")) toggleProgress(cid);
+  }
+});
+document.addEventListener("click", function(e){
+  if (!$("notifWrap").contains(e.target)) $("notifPanel").classList.remove("open");
+});
 
 $("signout").addEventListener("click", function(){
   sessionStorage.removeItem("cf_token");
@@ -211,12 +352,126 @@ $("signout").addEventListener("click", function(){
 
 (async function init(){
   if (!token()) return needSignIn();
-  try { await load(); }
+  try { await load(); loadNotifications(false); setupPushPrompt(); }
   catch (err) {
     if (err.message === "expired") { sessionStorage.removeItem("cf_token"); return needSignIn("Your session has ended. Please sign in again"); }
     setContent('<div class="state err">' + esc(err.message) + '</div>');
   }
 })();
+
+/* ---------- one-time notification permission prompt & Web Push subscription ---------- */
+var VAPID_PUBLIC_KEY = "BKqYeU6D3eL6N4dM3asD0C50w1Xt2x6MmQAFmXSqwJ1-6vs7tv0w0okDe1wgDvOz5wm9FAemNPhgJw3RK_uSZlk";
+var currentResidentUid = null;
+
+function urlBase64ToUint8Array(base64String){
+  var padding = "=".repeat((4 - base64String.length % 4) % 4);
+  var base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  var raw = atob(base64);
+  var out = new Uint8Array(raw.length);
+  for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+function arrayBufferToBase64Url(buf){
+  if (!buf) return "";
+  var bytes = new Uint8Array(buf);
+  var bin = "";
+  for (var i = 0; i < bytes.byteLength; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+async function ensurePushSubscription(uid, tok){
+  if (!uid || !tok || !("serviceWorker" in navigator) || !("PushManager" in window)) {
+    console.info("[CivicFix Push] PushManager or authenticated session unavailable.");
+    return;
+  }
+  if (!VAPID_PUBLIC_KEY || VAPID_PUBLIC_KEY === "REPLACE_WITH_YOUR_VAPID_PUBLIC_KEY") {
+    console.warn("[CivicFix Push] VAPID_PUBLIC_KEY is still a placeholder; skipping pushManager.subscribe().");
+    return;
+  }
+  try {
+    console.info("[CivicFix Push] Registering /sw.js...");
+    await navigator.serviceWorker.register("/sw.js");
+    var reg = await navigator.serviceWorker.ready;
+    var sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      console.info("[CivicFix Push] Creating new PushManager subscription...");
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY)
+      });
+    } else {
+      console.info("[CivicFix Push] Existing PushManager subscription found.");
+    }
+    var p256dh = arrayBufferToBase64Url(sub.getKey("p256dh"));
+    var auth = arrayBufferToBase64Url(sub.getKey("auth"));
+    if (!sub.endpoint || !p256dh || !auth) {
+      console.warn("[CivicFix Push] Subscription missing endpoint or encryption keys.");
+      return;
+    }
+    var upRes = await fetch(SUPABASE_URL + "/rest/v1/push_subscriptions?on_conflict=user_id,endpoint", {
+      method: "POST",
+      headers: {
+        "apikey": SUPABASE_KEY,
+        "Authorization": "Bearer " + tok,
+        "Content-Type": "application/json",
+        "Prefer": "resolution=merge-duplicates,return=minimal"
+      },
+      body: JSON.stringify({
+        user_id: uid,
+        endpoint: sub.endpoint,
+        p256dh: p256dh,
+        auth: auth,
+        expiration_time: sub.expirationTime ? new Date(sub.expirationTime).toISOString() : null
+      })
+    });
+    if (!upRes.ok) {
+      console.error("[CivicFix Push] Supabase push_subscriptions upsert failed (HTTP " + upRes.status + ").");
+    } else {
+      console.info("[CivicFix Push] Push subscription saved to Supabase.");
+    }
+  } catch (err) {
+    console.error("[CivicFix Push] Subscription error:", err && err.name ? err.name : "unknown", err && err.message ? err.message : "");
+  }
+}
+
+async function setupPushPrompt(){
+  var tok = token();
+  if (!tok || !("Notification" in window)) return;
+  try {
+    var res = await fetch(SUPABASE_URL + "/auth/v1/user", {
+      headers: { "apikey": SUPABASE_KEY, "Authorization": "Bearer " + tok }
+    });
+    if (!res.ok) return;
+    var user = await res.json();
+    if (!user || !user.id) return;
+    currentResidentUid = user.id;
+    var key = "cf_push_prompt_" + currentResidentUid;
+    if (Notification.permission === "granted") {
+      localStorage.setItem(key, "granted");
+      ensurePushSubscription(currentResidentUid, tok);
+      return;
+    }
+    if (Notification.permission === "denied") {
+      localStorage.setItem(key, "denied");
+      return;
+    }
+    if (!localStorage.getItem(key)) {
+      $("pushPrompt").classList.add("open");
+    }
+  } catch (_) {}
+}
+$("pushNotNow").addEventListener("click", function(){
+  if (currentResidentUid) localStorage.setItem("cf_push_prompt_" + currentResidentUid, "dismissed");
+  $("pushPrompt").classList.remove("open");
+});
+$("pushEnable").addEventListener("click", async function(){
+  $("pushPrompt").classList.remove("open");
+  if (!("Notification" in window)) return;
+  var perm = await Notification.requestPermission();
+  if (currentResidentUid) localStorage.setItem("cf_push_prompt_" + currentResidentUid, perm);
+  if (perm === "granted") {
+    ensurePushSubscription(currentResidentUid, token());
+  }
+});
 </script>
 </body>
 </html>
