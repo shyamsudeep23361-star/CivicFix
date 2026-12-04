@@ -61,6 +61,12 @@ td.desc{max-width:320px;font-size:13px;line-height:1.5;white-space:pre-wrap;word
 .skel{height:14px;border-radius:6px;background:linear-gradient(90deg,#00254b0d,#00254b1f,#00254b0d);background-size:200% 100%;animation:sh 1.2s infinite}
 @keyframes sh{to{background-position:-200% 0}}
 @media(max-width:700px){.stats{grid-template-columns:1fr}.toolbar input{max-width:none}.toolbar .count{margin-left:0;width:100%}}
+.ev-ov{position:fixed;inset:0;background:#00254b88;display:grid;place-items:center;padding:18px;z-index:20}
+.ev-md{background:#fff;border-radius:22px;width:100%;max-width:720px;max-height:88vh;overflow:auto;padding:24px;box-shadow:0 24px 60px -20px #00254b88;position:relative}
+.ev-x{position:absolute;top:14px;right:16px;border:0;background:transparent;font-size:24px;cursor:pointer;color:var(--ink)}
+.ev-item{border:1px solid var(--line);border-radius:14px;padding:14px;margin-top:12px;background:#faf8f5}
+.ev-item img{width:100%;max-height:320px;object-fit:contain;border-radius:10px;background:#000;margin-top:10px;cursor:pointer}
+.ev-meta{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:6px;font-size:12px}
 </style>
 </head>
 <body>
@@ -106,13 +112,23 @@ td.desc{max-width:320px;font-size:13px;line-height:1.5;white-space:pre-wrap;word
     <div class="panel">
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Complaint ID</th><th>Submission Date</th><th>Category</th><th>Location</th><th>Title &amp; Description</th><th>Status</th><th>Assigned Worker</th><th>Resident</th><th>Email</th><th>Phone</th></tr></thead>
+          <thead><tr><th>Complaint ID</th><th>Submission Date</th><th>Category</th><th>Location</th><th>Title &amp; Description</th><th>Status</th><th>Assigned Worker</th><th>Evidence</th><th>Resident</th><th>Email</th><th>Phone</th></tr></thead>
           <tbody id="rows"></tbody>
         </table>
       </div>
       <div class="state hidden" id="state"></div>
     </div>
   </main>
+</div>
+
+<!-- Evidence & Progress History Modal -->
+<div class="ev-ov hidden" id="evModal" role="dialog" aria-modal="true" aria-labelledby="evTitle">
+  <div class="ev-md">
+    <button class="ev-x" id="evClose" aria-label="Close">×</button>
+    <h3 id="evTitle" style="color:var(--ink);margin-bottom:4px">Worker Evidence &amp; Progress History</h3>
+    <p class="muted" id="evSub" style="font-size:13px;margin-bottom:12px"></p>
+    <div id="evBody"></div>
+  </div>
 </div>
 
 <script>
@@ -274,7 +290,7 @@ function renderRows(){
   renderStats(list);
   $("count").textContent = list.length + " of " + all.length + " complaints";
   if (!list.length) {
-    $("rows").innerHTML = '<tr><td colspan="10" class="empty">' + (all.length ? "No complaints match your search." : "No complaints yet.") + '</td></tr>';
+    $("rows").innerHTML = '<tr><td colspan="11" class="empty">' + (all.length ? "No complaints match your search." : "No complaints yet.") + '</td></tr>';
     return;
   }
   $("rows").innerHTML = list.map(function(c){
@@ -288,6 +304,7 @@ function renderRows(){
       "<td class='desc'>" + (c.title ? "<strong>" + esc(c.title) + "</strong><br>" : "") + esc(c.description || "—") + "</td>" +
       "<td>" + statusSelect(c) + "</td>" +
       "<td>" + workerSelect(c) + "</td>" +
+      "<td><button class='btn light' type='button' data-ev='" + esc(c.id) + "' style='padding:6px 12px;font-size:12px'>View</button></td>" +
       "<td>" + esc(c.name) + "</td>" +
       "<td>" + esc(c.email) + "</td>" +
       "<td>" + esc(c.phone) + "</td>" +
@@ -295,7 +312,7 @@ function renderRows(){
   }).join("");
 }
 async function loadComplaints(){
-  $("rows").innerHTML = '<tr><td colspan="10"><div class="skel" style="margin:14px 0"></div><div class="skel" style="margin:14px 0;width:70%"></div></td></tr>';
+  $("rows").innerHTML = '<tr><td colspan="11"><div class="skel" style="margin:14px 0"></div><div class="skel" style="margin:14px 0;width:70%"></div></td></tr>';
   setState("");
   assignmentReady = true;
   await loadWorkers();
@@ -341,6 +358,79 @@ $("rows").addEventListener("change", function(e){
     updateStatus(e.target.getAttribute("data-id"), e.target.value, e.target);
   }
 });
+
+/* ---------- Evidence & Progress History ---------- */
+function workerNameById(uid){
+  var w = workers.find(function(x){ return String(x.user_id) === String(uid); });
+  return w ? (w.full_name || "Assigned Worker") : "Assigned Worker";
+}
+async function signEvidenceUrl(photoPath){
+  if (!photoPath) return null;
+  try {
+    var cleanPath = photoPath.split("/").map(encodeURIComponent).join("/");
+    var res = await fetch(SUPABASE_URL + "/storage/v1/object/sign/worker-evidence/" + cleanPath, {
+      method: "POST",
+      headers: Object.assign({ "Content-Type": "application/json" }, authHeaders()),
+      body: JSON.stringify({ expiresIn: 300 })
+    });
+    if (!res.ok) return null;
+    var data = await res.json();
+    if (!data || !data.signedURL) return null;
+    return data.signedURL.indexOf("http") === 0 ? data.signedURL : (SUPABASE_URL + "/storage/v1" + data.signedURL);
+  } catch (_) {
+    return null;
+  }
+}
+async function openEvidenceModal(complaintId){
+  var c = all.find(function(x){ return String(x.id) === String(complaintId); });
+  if (!c) return;
+  $("evSub").textContent = (c.reference_id || ("#" + c.id)) + " · " + (c.title || c.category || "Complaint");
+  $("evBody").innerHTML = '<div class="empty">Loading worker updates…</div>';
+  $("evModal").classList.remove("hidden");
+  try {
+    var res = await fetch(
+      SUPABASE_URL + "/rest/v1/complaint_updates?select=id,complaint_id,worker_id,status,notes,photo_path,latitude,longitude,accuracy_meters,captured_at,created_at&complaint_id=eq." + encodeURIComponent(c.id) + "&order=created_at.asc",
+      { headers: authHeaders() }
+    );
+    if (res.status === 401) return signOut();
+    if (!res.ok) throw new Error("Could not load worker updates (HTTP " + res.status + ").");
+    var updates = await res.json();
+    if (!updates.length) {
+      $("evBody").innerHTML = '<div class="empty">No worker evidence or progress updates yet.</div>';
+      return;
+    }
+    var signedUrls = await Promise.all(updates.map(function(u){ return signEvidenceUrl(u.photo_path); }));
+    $("evBody").innerHTML = updates.map(function(u, idx){
+      var capTime = u.captured_at ? new Date(u.captured_at).toLocaleString("en-IN") : "—";
+      var subTime = u.created_at ? new Date(u.created_at).toLocaleString("en-IN") : "—";
+      var hasGps = u.latitude != null && u.longitude != null;
+      var gpsHtml = hasGps
+        ? ('<div><strong>GPS:</strong> ' + esc(Number(u.latitude).toFixed(6)) + ', ' + esc(Number(u.longitude).toFixed(6)) +
+           (u.accuracy_meters != null ? (' (±' + esc(Math.round(u.accuracy_meters)) + ' m)') : '') +
+           ' · <a href="https://www.google.com/maps?q=' + encodeURIComponent(u.latitude + "," + u.longitude) + '" target="_blank" rel="noopener noreferrer" style="color:var(--pri);text-decoration:underline">Open in Maps</a></div>')
+        : '<div class="muted">GPS coordinates not recorded</div>';
+      var imgUrl = signedUrls[idx];
+      var imgHtml = imgUrl
+        ? ('<a href="' + esc(imgUrl) + '" target="_blank" rel="noopener noreferrer"><img src="' + esc(imgUrl) + '" alt="Worker evidence photo"></a>')
+        : (u.photo_path ? '<div class="muted" style="margin-top:8px">Evidence photo unavailable (storage policy or missing object).</div>' : '');
+      return '<div class="ev-item">' +
+        '<div class="ev-meta"><span class="badge">' + esc(u.status) + '</span><strong>' + esc(workerNameById(u.worker_id)) + '</strong></div>' +
+        '<div style="font-size:14px;color:var(--ink);margin-bottom:6px;white-space:pre-wrap">' + esc(u.notes || "No notes") + '</div>' +
+        gpsHtml +
+        '<div class="muted" style="font-size:12px;margin-top:4px">Captured: ' + esc(capTime) + ' · Submitted: ' + esc(subTime) + '</div>' +
+        imgHtml +
+      '</div>';
+    }).join("");
+  } catch (err) {
+    $("evBody").innerHTML = '<div class="state err">' + esc(err.message) + '</div>';
+  }
+}
+$("rows").addEventListener("click", function(e){
+  var btn = e.target.closest("[data-ev]");
+  if (btn) openEvidenceModal(btn.getAttribute("data-ev"));
+});
+$("evClose").addEventListener("click", function(){ $("evModal").classList.add("hidden"); });
+$("evModal").addEventListener("click", function(e){ if (e.target === $("evModal")) $("evModal").classList.add("hidden"); });
 
 /* ---------- start ---------- */
 (async function init(){
