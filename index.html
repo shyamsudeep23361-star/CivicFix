@@ -1713,7 +1713,9 @@ $("rm_form").addEventListener("submit", async function(e){
       var refLabel = refId ? ("Reference ID: " + refId) : (complaintId ? ("Ref #" + complaintId) : "");
 
       if (photoFile) {
+        console.info("[CivicFix Photo] File selected:", photoFile.type, Math.round(photoFile.size / 1024) + "KB", "complaintId:", complaintId, "hasUid:", Boolean(payload.user_id));
         if (!payload.user_id || !headers["Authorization"] || !complaintId) {
+          console.warn("[CivicFix Photo] Skipping upload: missing authenticated user_id or complaintId.");
           $("msg").style.color = "#7a5b12";
           $("msg").textContent = "✔ Complaint submitted (" + refLabel + "), but the photo was not uploaded because you are not signed in.";
           $("rm_form").reset(); $("photoPreview").style.display = "none"; $("sb").disabled = false; $("sb").textContent = "Submit Grievance";
@@ -1722,6 +1724,7 @@ $("rm_form").addEventListener("submit", async function(e){
         $("sb").textContent = "Uploading photo…";
         var ext = (photoFile.name.split(".").pop() || "jpg").toLowerCase().replace(/[^a-z0-9]/g, "") || "jpg";
         var objectPath = payload.user_id + "/" + complaintId + "/" + Date.now() + "." + ext;
+        console.info("[CivicFix Photo] Uploading to resident-complaint-photos/" + objectPath);
         var upRes = await fetch(SUPABASE_URL + "/storage/v1/object/resident-complaint-photos/" + objectPath, {
           method: "POST",
           headers: {
@@ -1732,12 +1735,17 @@ $("rm_form").addEventListener("submit", async function(e){
           },
           body: photoFile
         });
+        console.info("[CivicFix Photo] Storage upload HTTP status:", upRes.status);
         if (!upRes.ok) {
+          var upErr = "HTTP " + upRes.status;
+          try { var upJson = await upRes.json(); if (upJson && upJson.message) upErr += " - " + upJson.message; } catch (_) {}
+          console.error("[CivicFix Photo] Storage upload failed:", upErr);
           $("msg").style.color = "#7a5b12";
-          $("msg").textContent = "✔ Complaint submitted (" + refLabel + "), but the photo could not be uploaded (HTTP " + upRes.status + ").";
+          $("msg").textContent = "✔ Complaint submitted (" + refLabel + "), but the photo could not be uploaded (" + upErr + ").";
           $("sb").disabled = false; $("sb").textContent = "Submit Grievance";
           return;
         }
+        console.info("[CivicFix Photo] Calling attach_resident_complaint_photo RPC...");
         var rpcRes = await fetch(SUPABASE_URL + "/rest/v1/rpc/attach_resident_complaint_photo", {
           method: "POST",
           headers: {
@@ -1747,13 +1755,17 @@ $("rm_form").addEventListener("submit", async function(e){
           },
           body: JSON.stringify({ p_complaint_id: complaintId, p_photo_path: objectPath })
         });
+        console.info("[CivicFix Photo] RPC HTTP status:", rpcRes.status);
         if (!rpcRes.ok) {
+          var rpcErr = "HTTP " + rpcRes.status;
+          try { var rpcJson = await rpcRes.json(); if (rpcJson && rpcJson.message) rpcErr += " - " + rpcJson.message; } catch (_) {}
+          console.error("[CivicFix Photo] RPC failed:", rpcErr);
           await fetch(SUPABASE_URL + "/storage/v1/object/resident-complaint-photos/" + objectPath, {
             method: "DELETE",
             headers: { "apikey": SUPABASE_KEY, "Authorization": headers["Authorization"] }
           }).catch(function(){});
           $("msg").style.color = "#7a5b12";
-          $("msg").textContent = "✔ Complaint submitted (" + refLabel + "), but attaching the photo failed (HTTP " + rpcRes.status + ").";
+          $("msg").textContent = "✔ Complaint submitted (" + refLabel + "), but attaching the photo failed (" + rpcErr + ").";
           $("sb").disabled = false; $("sb").textContent = "Submit Grievance";
           return;
         }
